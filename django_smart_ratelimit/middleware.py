@@ -8,7 +8,7 @@ or specific patterns based on configuration.
 import time
 from typing import Any, Callable, Optional, Tuple
 
-from asgiref.sync import iscoroutinefunction
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction, sync_to_async
 
 from django.http import HttpRequest, HttpResponse
 from django.utils.decorators import sync_and_async_middleware
@@ -123,6 +123,12 @@ class RateLimitMiddleware:
         self.backend = get_backend(self.backend_name)
 
         self.async_mode = iscoroutinefunction(self.get_response)
+        if self.async_mode:
+            # Django decides how to call each middleware by inspecting the
+            # instance. Unmarked, an async chain treats ``__call__`` as sync
+            # and hands the next middleware an un-awaited coroutine instead
+            # of a response (#117).
+            markcoroutinefunction(self)
 
     def _resolve_rule_key(self, rule: Any, request: HttpRequest) -> str:
         """Resolve the per-client key value for a dynamic rule's ``key`` spec."""
@@ -395,7 +401,9 @@ class RateLimitMiddleware:
 
         # Resolve the limit for this request: a matching dynamic DB rule takes
         # precedence over the static RATE_LIMITS / DEFAULT_RATE config.
-        rate, key, block = self._resolve_request_limit(request)
+        # Key functions (a lazy request.user), dynamic rules and tiers may hit
+        # the ORM, which Django forbids from async code: run them in a thread.
+        rate, key, block = await sync_to_async(self._resolve_request_limit)(request)
         limit, period = parse_rate(rate)
 
         # Check rate limit
@@ -413,7 +421,10 @@ class RateLimitMiddleware:
             request, "_ratelimit_middleware_remaining", max(0, limit - current_count)
         )
 
-        self._record_event(request, key, current_count <= limit, current_count, limit)
+        if self.log_events:
+            await sync_to_async(self._record_event)(
+                request, key, current_count <= limit, current_count, limit
+            )
 
         if current_count > limit:
             decision = handle_shadow_decision(
