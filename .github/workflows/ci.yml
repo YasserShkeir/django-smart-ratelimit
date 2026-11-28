@@ -86,7 +86,8 @@ jobs:
 
   # Main test matrix - with coverage on one job
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest (26.04) has no Python 3.9 build; keep 3.9 on 24.04.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     needs: quality  # Don't waste resources if quality fails
     strategy:
       fail-fast: false  # See all failures, not just first
