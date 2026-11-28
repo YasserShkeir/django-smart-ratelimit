@@ -131,48 +131,6 @@ class BaseBackendTestCase(TestCase):
         """Override this method to return the backend to test."""
         return MemoryBackend()
 
-    def assert_increment_behavior(self, key: str, period: int, expected_count: int):
-        """Assert that incrementing a key results in expected count."""
-        count = self.backend.incr(key, period)
-        self.assertEqual(count, expected_count)
-
-    def assert_get_count(self, key: str, expected_count: int):
-        """Assert that getting count returns expected value."""
-        count = self.backend.get_count(key)
-        self.assertEqual(count, expected_count)
-
-    def assert_reset_behavior(self, key: str):
-        """Assert that resetting a key works correctly."""
-        # First increment to create some data
-        self.backend.incr(key, self.test_period)
-
-        # Verify data exists
-        count_before = self.backend.get_count(key)
-        self.assertGreater(count_before, 0)
-
-        # Reset
-        self.backend.reset(key)
-
-        # Verify reset
-        count_after = self.backend.get_count(key)
-        self.assertEqual(count_after, 0)
-
-    def assert_get_reset_time(self, key: str, should_exist: bool = True):
-        """Assert that get_reset_time returns expected result."""
-        reset_time = self.backend.get_reset_time(key)
-
-        if should_exist:
-            self.assertIsNotNone(reset_time)
-            self.assertIsInstance(reset_time, int)
-            self.assertGreater(reset_time, int(time.time()))
-        else:
-            self.assertIsNone(reset_time)
-
-    def create_test_data(self, key: str, count: int = 1):
-        """Create test data by incrementing a key."""
-        for _ in range(count):
-            self.backend.incr(key, self.test_period)
-
 
 class AlgorithmTestMixin:
     """
@@ -233,40 +191,6 @@ class AlgorithmTestMixin:
         # Subclasses should implement specific recovery scenarios
 
 
-def generate_test_keys(count: int = 10, prefix: str = "test") -> List[str]:
-    """Generate test keys for testing."""
-    return [f"{prefix}:{i}" for i in range(count)]
-
-
-def run_concurrent_operations(
-    operation_func, num_threads: int = 5, operations_per_thread: int = 10
-):
-    """Run concurrent operations for testing thread safety."""
-    import threading
-
-    results = []
-    errors = []
-
-    def worker():
-        try:
-            for _ in range(operations_per_thread):
-                result = operation_func()
-                results.append(result)
-        except Exception as e:
-            errors.append(e)
-
-    threads = []
-    for _ in range(num_threads):
-        thread = threading.Thread(target=worker)
-        threads.append(thread)
-        thread.start()
-
-    for thread in threads:
-        thread.join()
-
-    return results, errors
-
-
 def create_test_user(
     username="testuser", email="test@example.com", password="testpass123"
 ):
@@ -277,33 +201,4 @@ def create_test_user(
         username=username,
         email=email,
         password=password,
-    )
-
-
-def create_test_staff_user(
-    username="staffuser", email="staff@example.com", password="testpass123"
-):
-    """Create a staff test user with default credentials."""
-    from django.contrib.auth.models import User
-
-    return User.objects.create_user(
-        username=username,
-        email=email,
-        password=password,
-        is_staff=True,
-    )
-
-
-def create_test_superuser(
-    username="superuser", email="super@example.com", password="testpass123"
-):
-    """Create a superuser test user with default credentials."""
-    from django.contrib.auth.models import User
-
-    return User.objects.create_user(
-        username=username,
-        email=email,
-        password=password,
-        is_staff=True,
-        is_superuser=True,
     )

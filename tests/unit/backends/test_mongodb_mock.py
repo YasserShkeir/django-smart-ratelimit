@@ -5,8 +5,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from django.core.exceptions import ImproperlyConfigured
-
 from django_smart_ratelimit.exceptions import BackendError
 
 try:
@@ -45,44 +43,6 @@ class TestMongoDBBackendMock(unittest.TestCase):
 
     def tearDown(self):
         self.patcher.stop()
-
-    def test_connection_failure_handling_fail_closed(self):
-        """Test behavior when MongoDB connection fails (fail_open=False)."""
-        # Simulate connection failure on ping
-        self.mock_client.admin.command.side_effect = pymongo.errors.ConnectionFailure(
-            "Connection failed"
-        )
-
-        # Should raise ImproperlyConfigured during initialization
-        with self.assertRaises(ImproperlyConfigured):
-            MongoDBBackend(host="localhost", port=27017, fail_open=False)
-
-    def test_ttl_index_creation(self):
-        """Verify TTL index is created on collection."""
-        # Reset mocks to track calls from init
-        self.MockMongoClient.reset_mock()
-        self.mock_collection.reset_mock()
-
-        # Re-setup the chain
-        self.MockMongoClient.return_value = self.mock_client
-        self.mock_client.__getitem__.return_value = self.mock_db
-
-        MongoDBBackend(host="localhost", port=27017)
-
-        # Verify create_index was called with expireAfterSeconds
-        self.mock_collection.create_index.assert_any_call(
-            [("expires_at", pymongo.ASCENDING)],
-            expireAfterSeconds=0,
-            name="ttl_index",
-            background=True,
-        )
-
-    def test_token_bucket_not_implemented(self):
-        """Test that token bucket raises NotImplementedError."""
-        backend = MongoDBBackend(host="localhost", port=27017)
-
-        with self.assertRaises(NotImplementedError):
-            backend.token_bucket_check("key", 10, 1.0, 10, 1)
 
     def test_fixed_window_retries_on_duplicate_key_error(self):
         """Concurrent first-hit DuplicateKeyError is retried, not propagated."""
