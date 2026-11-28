@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Django 6.1 and Python 3.15** are now tested in CI and listed as supported.
+
 ### Fixed
 
 - **Middleware crashed every async view under ASGI.** When the next handler in
