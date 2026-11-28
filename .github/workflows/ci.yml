@@ -92,7 +92,7 @@ jobs:
       fail-fast: false  # See all failures, not just first
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-        django-version: ["3.2", "4.2", "5.0", "5.1", "5.2", "6.0"]  # Removed EOL 4.0, 4.1
+        django-version: ["3.2", "4.2", "5.0", "5.1", "5.2", "6.0", "6.1"]  # Removed EOL 4.0, 4.1
         exclude:
           # Django 3.2 supports only Python 3.6-3.10
           - python-version: "3.11"
@@ -125,7 +125,17 @@ jobs:
             django-version: "6.0"
           - python-version: "3.11"
             django-version: "6.0"
+          # Django 6.1 requires Python 3.12+
+          - python-version: "3.9"
+            django-version: "6.1"
+          - python-version: "3.10"
+            django-version: "6.1"
+          - python-version: "3.11"
+            django-version: "6.1"
         include:
+          # Newest Python on the newest Django only
+          - python-version: "3.15"
+            django-version: "6.1"
           # Add coverage flag to one specific combination (latest LTS stack)
           - python-version: "3.13"
             django-version: "5.2"
