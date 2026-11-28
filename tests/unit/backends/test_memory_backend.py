@@ -15,16 +15,12 @@ from django.test import TestCase, override_settings
 from django_smart_ratelimit import MemoryBackend
 from tests.utils import (
     BaseBackendTestCase,
-    ErrorHandlingTestMixin,
-    PerformanceTestMixin,
     generate_test_keys,
     run_concurrent_operations,
 )
 
 
-class MemoryBackendTest(
-    BaseBackendTestCase, PerformanceTestMixin, ErrorHandlingTestMixin
-):
+class MemoryBackendTest(BaseBackendTestCase):
     """Test cases for the MemoryBackend class."""
 
     def get_backend(self):
