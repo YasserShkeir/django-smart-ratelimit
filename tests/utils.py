@@ -7,7 +7,7 @@ that are used across multiple test files.
 
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from django.test import TestCase
 
@@ -173,97 +173,6 @@ class BaseBackendTestCase(TestCase):
         for _ in range(count):
             self.backend.incr(key, self.test_period)
 
-    def assert_health_check_healthy(self):
-        """Assert that backend health check returns healthy."""
-        if hasattr(self.backend, "health_check"):
-            health = self.backend.health_check()
-            self.assertIsInstance(health, dict)
-            self.assertIn("healthy", health)
-            self.assertTrue(health["healthy"])
-
-    def assert_stats_available(self):
-        """Assert that backend statistics are available."""
-        if hasattr(self.backend, "get_stats"):
-            stats = self.backend.get_stats()
-            self.assertIsInstance(stats, dict)
-
-
-class RedisBackendTestMixin:
-    """
-    Mixin for Redis backend tests that provides common Redis mocking.
-
-    This eliminates duplicate Redis mocking code across test files.
-    """
-
-    def setUp(self):
-        """Set up Redis mocking."""
-        self.redis_patcher = patch(
-            "django_smart_ratelimit.backends.redis_backend.redis"
-        )
-        self.mock_redis_module = self.redis_patcher.start()
-
-        # Create mock Redis client
-        self.mock_redis_client = Mock()
-        self.mock_redis_module.Redis.return_value = self.mock_redis_client
-        self.mock_redis_client.ping.return_value = True
-        self.mock_redis_client.script_load.return_value = "script_sha"
-
-        super().setUp()
-
-    def tearDown(self):
-        """Clean up Redis mocking."""
-        self.redis_patcher.stop()
-        super().tearDown()
-
-    def configure_redis_mock(self, **_kwargs):
-        """Configure Redis mock with specific behaviors."""
-        for attr, value in _kwargs.items():
-            setattr(self.mock_redis_client, attr, value)
-
-    def assert_redis_ping_called(self):
-        """Assert that Redis ping was called."""
-        self.mock_redis_client.ping.assert_called()
-
-    def assert_redis_script_load_called(self, expected_count: int = 6):
-        """Assert that Redis script_load was called expected number of times."""
-        self.assertEqual(self.mock_redis_client.script_load.call_count, expected_count)
-
-
-class MongoBackendTestMixin:
-    """
-    Mixin for MongoDB backend tests that provides common MongoDB mocking.
-
-    This eliminates duplicate MongoDB mocking code across test files.
-    """
-
-    def setUp(self):
-        """Set up MongoDB mocking."""
-        self.mongo_patcher = patch("django_smart_ratelimit.backends.mongodb.pymongo")
-        self.mock_pymongo = self.mongo_patcher.start()
-
-        # Create mock MongoDB client
-        self.mock_client = Mock()
-        self.mock_db = Mock()
-        self.mock_collection = Mock()
-
-        self.mock_pymongo.MongoClient.return_value = self.mock_client
-        # Configure the client to return the database mock when accessed with []
-        self.mock_client.__getitem__ = Mock(return_value=self.mock_db)
-        # Configure the database to return the collection mock when accessed with []
-        self.mock_db.__getitem__ = Mock(return_value=self.mock_collection)
-
-        super().setUp()
-
-    def tearDown(self):
-        """Clean up MongoDB mocking."""
-        self.mongo_patcher.stop()
-        super().tearDown()
-
-    def configure_mongo_mock(self, **_kwargs):
-        """Configure MongoDB mock with specific behaviors."""
-        for attr, value in _kwargs.items():
-            setattr(self.mock_collection, attr, value)
-
 
 class AlgorithmTestMixin:
     """
@@ -320,67 +229,6 @@ class AlgorithmTestMixin:
             is_allowed, metadata = algorithm.is_allowed(backend, key, limit, period)
             self.assertTrue(is_allowed, "Should be allowed after refill period")
 
-
-class PerformanceTestMixin:
-    """
-    Mixin for performance tests that provides common performance testing patterns.
-
-    This eliminates duplicate performance testing code across test files.
-    """
-
-    def assert_performance_under_load(
-        self, operation_func, max_operations: int = 1000, max_time: float = 1.0
-    ):
-        """Assert that operation performs well under load."""
-        start_time = time.time()
-
-        for i in range(max_operations):
-            operation_func()
-
-        end_time = time.time()
-        duration = end_time - start_time
-
-        self.assertLess(
-            duration,
-            max_time,
-            f"Operation took {duration:.2f}s for {max_operations} operations, "
-            f"expected < {max_time}s",
-        )
-
-    def assert_memory_usage_reasonable(self, backend, max_memory_mb: float = 10.0):
-        """Assert that backend memory usage is reasonable."""
-        if hasattr(backend, "get_stats"):
-            stats = backend.get_stats()
-            if "memory_usage" in stats:
-                memory_mb = stats["memory_usage"] / (1024 * 1024)
-                self.assertLess(
-                    memory_mb,
-                    max_memory_mb,
-                    f"Memory usage {memory_mb:.2f}MB exceeds limit {max_memory_mb}MB",
-                )
-
-
-class ErrorHandlingTestMixin:
-    """
-    Mixin for error handling tests that provides common error testing patterns.
-
-    This eliminates duplicate error handling code across test files.
-    """
-
-    def assert_graceful_error_handling(self, operation_func, expected_exception=None):
-        """Assert that operation handles errors gracefully."""
-        if expected_exception:
-            with self.assertRaises(expected_exception):
-                operation_func()
-        else:
-            # Should not raise any exception
-            try:
-                operation_func()
-            except Exception as e:
-                self.fail(f"Operation raised unexpected exception: {e}")
-
-    def assert_backend_recovery(self, backend, operation_func):
-        """Assert that backend can recover from failures."""
         # This is a placeholder for backend-specific recovery testing
         # Subclasses should implement specific recovery scenarios
 
