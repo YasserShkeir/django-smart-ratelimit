@@ -18,12 +18,12 @@ jobs:
         # python x django breadth lives in ci.yml's "test" job; here the point is
         # backend coverage, including on the newest Python and Django.
         python-version: ["3.10", "3.12", "3.14"]
-        django-version: ["4.2", "5.2", "6.0"]
+        django-version: ["4.2", "5.2", "6.1"]
         backend: [memory, redis, redis-async, multi]
         exclude:
-          # Django 6.0 requires Python >= 3.12
+          # Django 6.1 requires Python >= 3.12
           - python-version: "3.10"
-            django-version: "6.0"
+            django-version: "6.1"
           # Django 4.2 does not support Python 3.14
           - python-version: "3.14"
             django-version: "4.2"
