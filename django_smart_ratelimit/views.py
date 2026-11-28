@@ -104,7 +104,7 @@ def offenders_csv_view(request: HttpRequest) -> HttpResponse:
 
 
 def offender_detail_view(request: HttpRequest) -> HttpResponse:
-    """Staff-only JSON drill-down for one offender ``?key=`` (roadmap 4.3.2).
+    """Staff-only JSON drill-down for one offender ``?key=``.
 
     Returns totals, first/last seen, the per-path blocked breakdown, and recent
     events for the key over the requested ``?days=`` window.

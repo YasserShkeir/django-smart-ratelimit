@@ -1,4 +1,4 @@
-"""User-tier resolution and tier-aware rate adjustment (roadmap Phase 3).
+"""User-tier resolution and tier-aware rate adjustment.
 
 Resolves the effective rate limit for a request by precedence:
 
@@ -138,7 +138,7 @@ def create_user_override(
     reason: str = "",
     created_by: Any = None,
 ) -> Any:
-    """Create and return a per-user :class:`UserRateLimitOverride` (roadmap 3.3.4).
+    """Create and return a per-user :class:`UserRateLimitOverride`.
 
     A programmatic alternative to the Django admin for granting a temporary
     custom rate. ``scope`` maps to the override's ``rule_name`` (blank applies to
@@ -177,7 +177,7 @@ def tiered(
     by: Union[str, Callable[[Any], Any]],
     default: Optional[str] = None,
 ) -> Callable[..., str]:
-    """Build a per-request ``rate`` that varies by plan/tier (roadmap #76).
+    """Build a per-request ``rate`` that varies by plan/tier.
 
     A lightweight, model-free alternative to ``RATELIMIT_USE_USER_TIERS``: pick
     the rate string by an attribute of the request. Pass the result as

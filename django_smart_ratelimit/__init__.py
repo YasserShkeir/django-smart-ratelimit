@@ -111,7 +111,7 @@ def ratelimit(
     )
 
 
-# Advanced feature modules (roadmap Phase 2-5). These are safe to import at
+# Advanced feature modules. These are safe to import at
 # package load (they import Django models lazily, inside functions), so they can
 # be re-exported here for discoverability/autocomplete. The Django *model*
 # classes are NOT re-exported — import those from django_smart_ratelimit.models
@@ -382,11 +382,11 @@ __all__ = [
     "is_staff_user",
     "is_superuser",
     "should_bypass_rate_limit",
-    # Dynamic rules (Phase 2)
+    # Dynamic rules
     "RuleEngine",
     "rule_engine",
     "get_rule_engine",
-    # User tiers / groups / overrides / API keys (Phase 3)
+    # User tiers / groups / overrides / API keys
     "get_user_tier",
     "apply_tier_to_rate",
     "get_user_override",
@@ -400,7 +400,7 @@ __all__ = [
     "get_api_key_record",
     "api_key_key",
     "get_api_key_tier",
-    # Analytics (Phase 4)
+    # Analytics
     "get_traffic_summary",
     "get_top_offenders",
     "get_rule_hit_counts",
@@ -408,7 +408,7 @@ __all__ = [
     "get_offender_detail",
     "find_alertable_offenders",
     "send_offender_alerts",
-    # Geographic (Phase 5.4)
+    # Geographic
     "geo_key",
     "get_country",
     "get_rate_for_country",
@@ -418,17 +418,17 @@ __all__ = [
     "GeoLocation",
     "get_geo_provider",
     "set_geo_provider",
-    # Multi-tenant (Phase 5.5)
+    # Multi-tenant
     "extract_tenant",
     "tenant_key",
     "get_tenant_quota",
     "resolve_tenant_rate",
-    # GraphQL (Phase 5.6)
+    # GraphQL
     "GrapheneRateLimitMiddleware",
     "make_strawberry_extension",
     "estimate_query_complexity",
     "GraphQLRateLimitExceeded",
-    # StatsD exporter (Phase 5.1)
+    # StatsD exporter
     "StatsDClient",
     "StatsDMetrics",
     "get_statsd_metrics",

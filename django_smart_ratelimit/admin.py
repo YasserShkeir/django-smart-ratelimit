@@ -206,7 +206,7 @@ from .models import Quota  # noqa: E402
 
 @admin.register(Quota)
 class QuotaAdmin(admin.ModelAdmin):
-    """Inspect and adjust cumulative usage quotas (roadmap #76)."""
+    """Inspect and adjust cumulative usage quotas."""
 
     list_display = ["key", "scope", "used", "limit", "period", "reset_at"]
     list_filter = ["period", "scope"]

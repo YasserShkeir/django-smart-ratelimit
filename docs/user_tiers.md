@@ -9,7 +9,7 @@ their *own* bucket, so two users sharing a key (such as an IP) never compete for
 the same budget. Anonymous requests are unaffected and fall through to the base
 rate.
 
-This is the roadmap Phase 3 / v4.3.0 feature set; the `@rate_limit` decorator
+User tiers arrived in v4.3.0; the `@rate_limit` decorator
 reached parity with the middleware in v4.6.0, which also added the `tier_key`
 key function and the `create_user_override` helper.
 
@@ -39,7 +39,7 @@ day-to-day management can happen there.
 ## Inline tier-based rates with `tiered()` (no models)
 
 If you don't need database-managed tiers, `tiered()` is a lightweight,
-model-free alternative (roadmap #76): pick the **rate** directly from an
+model-free alternative: pick the **rate** directly from an
 attribute of the request, and pass it as the decorator's `rate`. The
 `@rate_limit` `rate` argument accepts a callable `(request) -> "N/period"`.
 

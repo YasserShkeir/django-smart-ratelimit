@@ -1,4 +1,4 @@
-"""Concurrency (in-flight) limiting (roadmap #76, Tier 1).
+"""Concurrency (in-flight) limiting.
 
 Caps the number of requests being processed *at the same time* for a key, rather
 than the number of requests per time window. For example, "at most 5 simultaneous

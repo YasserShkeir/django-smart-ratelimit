@@ -1,8 +1,9 @@
 # Migration Guide
 
 This guide covers migrating from `django-ratelimit`. If you are upgrading an
-existing django-smart-ratelimit install from v2.x to v3.0.0, see the top-level
-`MIGRATION.md` instead.
+existing django-smart-ratelimit install from v3.x to v4.0.0, see
+[`MIGRATION.md`](https://github.com/YasserShkeir/django-smart-ratelimit/blob/main/MIGRATION.md)
+instead.
 
 ## Migration from django-ratelimit
 

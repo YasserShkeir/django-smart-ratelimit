@@ -830,7 +830,7 @@ class RateLimitEvent(models.Model):
 
 
 class TenantQuota(models.Model):
-    """Per-tenant rate quota for multi-tenant (SaaS) rate limiting (Phase 5.5)."""
+    """Per-tenant rate quota for multi-tenant (SaaS) rate limiting."""
 
     tenant_id: "models.CharField[str, str]" = models.CharField(
         max_length=100, unique=True, db_index=True
@@ -872,7 +872,7 @@ class TenantQuota(models.Model):
 
 
 class Quota(models.Model):
-    """Cumulative long-horizon usage quota (roadmap #76).
+    """Cumulative long-horizon usage quota.
 
     Tracks total usage per key over a calendar period (day/week/month/year, or a
     number of days), resetting at the period boundary. Powers the ``@quota``

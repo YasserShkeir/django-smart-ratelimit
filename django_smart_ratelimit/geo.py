@@ -1,4 +1,4 @@
-"""Geographic rate limiting (roadmap Phase 5.4).
+"""Geographic rate limiting.
 
 A small provider abstraction over IP geolocation: a no-op default, and a MaxMind
 GeoIP2 provider used when the optional ``geoip2`` package and a GeoLite2 database

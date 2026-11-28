@@ -403,7 +403,7 @@ def _apply_user_tiers(
     settings_obj: Any,
     scope: str = "",
 ) -> Optional[Tuple[int, int, str]]:
-    """Resolve a request's per-user effective rate and bucket (roadmap 3.3.2).
+    """Resolve a request's per-user effective rate and bucket.
 
     No-op unless ``RATELIMIT_USE_USER_TIERS`` is enabled, mirroring the
     middleware: an authenticated user is limited at their effective rate

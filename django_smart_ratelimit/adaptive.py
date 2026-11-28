@@ -236,7 +236,7 @@ class CustomLoadIndicator(LoadIndicator):
 
 
 class TimeOfDayIndicator(LoadIndicator):
-    """Load indicator driven by the time of day (roadmap 5.3.1).
+    """Load indicator driven by the time of day.
 
     Reports a high synthetic load during configured peak hours and a low load
     otherwise, so adaptive limits tighten predictably during busy windows
