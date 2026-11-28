@@ -471,44 +471,35 @@ def test_key_functions_produce_expected_strings():
 # ---------------------------------------------------------------------------
 
 
-def test_trusted_proxy_returns_real_client_from_xff_chain():
-    """RATELIMIT_TRUSTED_PROXIES set: a request arriving from a trusted proxy
-    yields the REAL client (right-most non-trusted entry of the XFF chain),
-    not the proxy address.
-    """
+@pytest.mark.parametrize(
+    "remote_addr, xff, expected",
+    [
+        # From a trusted proxy: the REAL client (right-most non-trusted entry
+        # of the XFF chain), not the proxy address.
+        pytest.param(
+            "10.0.0.1", "203.0.113.5, 10.0.0.2", "203.0.113.5", id="real-client"
+        ),
+        # A client cannot evade limits by PREPENDING a fake hop: walking the
+        # chain from the right past trusted proxies returns the genuine client
+        # the trusted edge added (203.0.113.9), not the injected 1.2.3.4.
+        pytest.param(
+            "10.0.0.1",
+            "1.2.3.4, 203.0.113.9, 10.0.0.2",
+            "203.0.113.9",
+            id="spoofed-prepend",
+        ),
+        # A request that did NOT arrive via a trusted proxy cannot spoof its
+        # IP: forwarded headers are ignored and REMOTE_ADDR is used.
+        pytest.param(
+            "198.51.100.77", "127.0.0.1", "198.51.100.77", id="untrusted-direct"
+        ),
+    ],
+)
+def test_trusted_proxy_chain_resolution(remote_addr, xff, expected):
+    """With RATELIMIT_TRUSTED_PROXIES set, the client IP comes from the chain."""
     with override_settings(RATELIMIT_TRUSTED_PROXIES=["10.0.0.0/8"]):
-        req = make_request(
-            ip="10.0.0.1",  # the trusted proxy (REMOTE_ADDR)
-            headers={"X-Forwarded-For": "203.0.113.5, 10.0.0.2"},
-        )
-        assert get_client_ip(req) == "203.0.113.5"
-
-
-def test_trusted_proxy_resists_spoof_prepend():
-    """A client cannot evade limits by PREPENDING a fake hop: walking the XFF
-    chain from the right past trusted proxies still returns the real edge
-    client, ignoring the spoofed left-most value.
-    """
-    with override_settings(RATELIMIT_TRUSTED_PROXIES=["10.0.0.0/8"]):
-        req = make_request(
-            ip="10.0.0.1",
-            headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9, 10.0.0.2"},
-        )
-        # 1.2.3.4 is the attacker-injected value; the genuine client added by
-        # the trusted edge is 203.0.113.9.
-        assert get_client_ip(req) == "203.0.113.9"
-
-
-def test_direct_client_cannot_spoof_when_not_trusted():
-    """A request that did NOT arrive via a trusted proxy cannot spoof its IP:
-    forwarded headers are ignored and REMOTE_ADDR is used.
-    """
-    with override_settings(RATELIMIT_TRUSTED_PROXIES=["10.0.0.0/8"]):
-        req = make_request(
-            ip="198.51.100.77",  # NOT a trusted proxy
-            headers={"X-Forwarded-For": "127.0.0.1"},  # spoof attempt
-        )
-        assert get_client_ip(req) == "198.51.100.77"
+        req = make_request(ip=remote_addr, headers={"X-Forwarded-For": xff})
+        assert get_client_ip(req) == expected
 
 
 def test_trust_forwarded_headers_disabled_uses_remote_addr():
