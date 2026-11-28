@@ -78,17 +78,17 @@ class RateLimitSettings:
     # Performance
     collect_metrics: bool = False
 
-    # Dynamic database-backed rules (Phase 2)
+    # Dynamic database-backed rules
     use_dynamic_rules: bool = False
     rule_cache_timeout: int = 60
 
-    # User tiers / per-user overrides (Phase 3)
+    # User tiers / per-user overrides
     use_user_tiers: bool = False
 
-    # Analytics event logging (Phase 4)
+    # Analytics event logging
     log_events: bool = False
 
-    # Geographic rate limiting (Phase 5.4): path to a GeoLite2/GeoIP2 .mmdb
+    # Geographic rate limiting: path to a GeoLite2/GeoIP2 .mmdb
     geoip_path: Optional[str] = None
 
     # Custom/Dynamic Configs (RATELIMIT_CONFIG_*)

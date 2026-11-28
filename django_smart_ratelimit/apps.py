@@ -25,7 +25,7 @@ class DjangoSmartRatelimitConfig(AppConfig):
 
         setting_changed.connect(reload_settings)
 
-        # Wire dynamic-rule cache invalidation (Phase 2). Guarded so the app can
+        # Wire dynamic-rule cache invalidation. Guarded so the app can
         # still load if models aren't ready in some startup paths.
         try:
             from django_smart_ratelimit.rules import connect_signals

@@ -1,4 +1,4 @@
-"""Aggregation/reporting helpers over recorded RateLimitEvent rows (Phase 4)."""
+"""Aggregation/reporting helpers over recorded RateLimitEvent rows."""
 
 import csv
 import io
@@ -71,7 +71,7 @@ def offenders_csv(days: int = 7, limit: int = 1000) -> str:
 
 
 def get_offender_detail(key: str, days: int = 7, recent: int = 50) -> Dict[str, Any]:
-    """Detailed activity for a single offender ``key`` (roadmap 4.3.2).
+    """Detailed activity for a single offender ``key``.
 
     Returns totals (allowed/blocked/block-rate), first/last seen, the per-path
     blocked breakdown, and the most recent events for the window.

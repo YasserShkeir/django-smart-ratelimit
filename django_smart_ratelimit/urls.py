@@ -1,4 +1,4 @@
-"""URL patterns for the rate-limit analytics dashboard (Phase 4).
+"""URL patterns for the rate-limit analytics dashboard.
 
 Include in your project's urls.py::
 

@@ -1,4 +1,4 @@
-"""Django-group-based tier resolution and a group key function (Phase 3)."""
+"""Django-group-based tier resolution and a group key function."""
 
 from typing import Any, Optional
 

@@ -1,4 +1,4 @@
-"""Management command: alert on rate-limit offenders (roadmap 4.3.4).
+"""Management command: alert on rate-limit offenders.
 
 Finds keys whose blocked-request count over a window exceeds a threshold and
 dispatches email and/or webhook alerts. Intended to run on a schedule (cron /

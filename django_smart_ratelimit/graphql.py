@@ -1,4 +1,4 @@
-"""GraphQL rate limiting (roadmap Phase 5.6).
+"""GraphQL rate limiting.
 
 A Graphene middleware and a Strawberry extension that rate-limit GraphQL
 operations, plus a small query-complexity estimator for complexity-weighted

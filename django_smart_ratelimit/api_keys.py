@@ -1,4 +1,4 @@
-"""API-key extraction, lookup, and a key function for API-key limiting (Phase 3).
+"""API-key extraction, lookup, and a key function for API-key limiting.
 
 Works with the optional :class:`~django_smart_ratelimit.models.APIKey` model, or
 purely on the raw key string when you manage keys elsewhere.

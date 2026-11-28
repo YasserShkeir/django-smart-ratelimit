@@ -183,7 +183,7 @@ class RedisBackend(BaseBackend):
         return {current_tokens, bucket_size, refill_rate, time_to_refill, last_refill}
     """  # nosec B105
 
-    # Lua script for an atomic leaky bucket check (roadmap 5.2.3). The bucket
+    # Lua script for an atomic leaky bucket check. The bucket
     # leaks at ``leak_rate`` units/second; a request of ``cost`` is admitted when
     # it fits under ``capacity``. Fractional values are returned scaled by 1000
     # (Redis truncates Lua numbers to integers on return); ``-1`` for the time
@@ -834,7 +834,7 @@ class RedisBackend(BaseBackend):
         leak_rate: float,
         request_cost: int,
     ) -> Tuple[bool, Dict[str, Any]]:
-        """Atomic leaky bucket check using a Redis Lua script (roadmap 5.2.3).
+        """Atomic leaky bucket check using a Redis Lua script.
 
         Args:
             key: Rate limit key.
@@ -900,7 +900,7 @@ class RedisBackend(BaseBackend):
     def leaky_bucket_info(
         self, key: str, bucket_capacity: int, leak_rate: float
     ) -> Dict[str, Any]:
-        """Inspect leaky bucket state without adding to it (roadmap 5.2.3)."""
+        """Inspect leaky bucket state without adding to it."""
         normalized_key = normalize_key(f"{key}:leaky_bucket", self.key_prefix)
         current_time = get_current_timestamp()
         try:
@@ -1469,7 +1469,7 @@ class AsyncRedisBackend(BaseBackend):
 
 
 class RedisClusterBackend(RedisBackend):
-    """Redis backend for a Redis Cluster (roadmap / issue #68).
+    """Redis backend for a Redis Cluster (issue #68).
 
     Builds on the :meth:`RedisBackend.init_client` seam: the rate-limiting Lua
     scripts are each single-key, so they hash to one slot and run correctly on a
