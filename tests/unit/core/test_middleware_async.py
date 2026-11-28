@@ -1,10 +1,14 @@
 from unittest.mock import Mock, patch
 
 import pytest
+from asgiref.sync import iscoroutinefunction
 
 from django.http import HttpResponse
-from django.test import RequestFactory, override_settings
+from django.test import AsyncClient, RequestFactory, override_settings
+from django.urls import path
+from django.views import View
 
+from django_smart_ratelimit.backends import clear_backend_cache
 from django_smart_ratelimit.config import reset_settings
 from django_smart_ratelimit.middleware import RateLimitMiddleware
 
@@ -93,3 +97,65 @@ class TestAsyncMiddleware:
             ), f"Should return 429 but got {response.status_code}"
             # Check headers
             assert "Retry-After" in response.headers
+
+
+# --- #117: the middleware inside a real async (ASGI) middleware chain --------
+#
+# The tests above call the middleware directly. Django instead inspects each
+# middleware instance to decide whether to await it, so an instance that is not
+# marked as a coroutine function is wrapped as sync and the outer middleware
+# receives an un-awaited coroutine. Only a request through Django's own async
+# handler exercises that.
+
+
+class _AsyncClassView(View):
+    async def get(self, request):
+        return HttpResponse("async class view")
+
+
+async def _async_function_view(request):
+    return HttpResponse("async function view")
+
+
+urlpatterns = [
+    path("async-cbv/", _AsyncClassView.as_view()),
+    path("async-fbv/", _async_function_view),
+]
+
+_CHAIN_SETTINGS = {
+    "ROOT_URLCONF": __name__,
+    "MIDDLEWARE": [
+        # An outer middleware that must receive a real response from ours.
+        "django.middleware.common.CommonMiddleware",
+        "django_smart_ratelimit.middleware.RateLimitMiddleware",
+    ],
+    "RATELIMIT_MIDDLEWARE": {
+        "DEFAULT_RATE": "2/m",
+        "BACKEND": "memory",
+        "BLOCK": True,
+        "SKIP_PATHS": [],
+        "RATE_LIMITS": {},
+    },
+}
+
+
+def test_instance_is_marked_as_coroutine_function_only_in_async_mode():
+    assert iscoroutinefunction(RateLimitMiddleware(async_get_response))
+    assert not iscoroutinefunction(RateLimitMiddleware(lambda request: None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["/async-cbv/", "/async-fbv/"])
+async def test_async_views_through_async_handler(url):
+    with override_settings(**_CHAIN_SETTINGS):
+        reset_settings()
+        clear_backend_cache()  # fresh memory store per case
+        client = AsyncClient()
+
+        first = await client.get(url)
+        assert first.status_code == 200
+        assert first.headers["X-RateLimit-Limit"] == "2"
+
+        await client.get(url)
+        blocked = await client.get(url)
+        assert blocked.status_code == 429

@@ -8,7 +8,7 @@ or specific patterns based on configuration.
 import time
 from typing import Any, Callable, Optional, Tuple
 
-from asgiref.sync import iscoroutinefunction
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 
 from django.http import HttpRequest, HttpResponse
 from django.utils.decorators import sync_and_async_middleware
@@ -123,6 +123,12 @@ class RateLimitMiddleware:
         self.backend = get_backend(self.backend_name)
 
         self.async_mode = iscoroutinefunction(self.get_response)
+        if self.async_mode:
+            # Django decides how to call each middleware by inspecting the
+            # instance. Unmarked, an async chain treats ``__call__`` as sync
+            # and hands the next middleware an un-awaited coroutine instead
+            # of a response (#117).
+            markcoroutinefunction(self)
 
     def _resolve_rule_key(self, rule: Any, request: HttpRequest) -> str:
         """Resolve the per-client key value for a dynamic rule's ``key`` spec."""
