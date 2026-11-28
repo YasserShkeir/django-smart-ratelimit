@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 import pytest
 from asgiref.sync import iscoroutinefunction
 
+import django
 from django.http import HttpResponse
 from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import path
@@ -140,12 +141,26 @@ _CHAIN_SETTINGS = {
 
 
 def test_instance_is_marked_as_coroutine_function_only_in_async_mode():
-    assert iscoroutinefunction(RateLimitMiddleware(async_get_response))
-    assert not iscoroutinefunction(RateLimitMiddleware(lambda request: None))
+    with override_settings(**_CHAIN_SETTINGS):
+        reset_settings()
+        assert iscoroutinefunction(RateLimitMiddleware(async_get_response))
+        assert not iscoroutinefunction(RateLimitMiddleware(lambda request: None))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("url", ["/async-cbv/", "/async-fbv/"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(
+            "/async-cbv/",
+            marks=pytest.mark.skipif(
+                django.VERSION < (4, 1),
+                reason="async class-based views need Django 4.1+",
+            ),
+        ),
+        "/async-fbv/",
+    ],
+)
 async def test_async_views_through_async_handler(url):
     with override_settings(**_CHAIN_SETTINGS):
         reset_settings()
