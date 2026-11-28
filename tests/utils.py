@@ -7,7 +7,6 @@ that are used across multiple test files.
 
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from unittest.mock import patch
 
 from django.test import TestCase
 
@@ -130,62 +129,6 @@ class BaseBackendTestCase(TestCase):
     def get_backend(self):
         """Override this method to return the backend to test."""
         return MemoryBackend()
-
-
-class AlgorithmTestMixin:
-    """
-    Mixin for algorithm tests that provides common algorithm testing patterns.
-
-    This eliminates duplicate algorithm testing code across test files.
-    """
-
-    def assert_algorithm_respects_limits(
-        self, algorithm, backend, key: str, limit: int, period: int
-    ):
-        """Assert that algorithm respects rate limits."""
-        # Should allow up to limit requests
-        for i in range(limit):
-            is_allowed, metadata = algorithm.is_allowed(backend, key, limit, period)
-            self.assertTrue(is_allowed, f"Request {i+1} should be allowed")
-            # Allow for floating point precision issues
-            expected_remaining = limit - i - 1
-            self.assertAlmostEqual(
-                metadata["tokens_remaining"], expected_remaining, places=1
-            )
-
-        # Next request should be denied
-        is_allowed, metadata = algorithm.is_allowed(backend, key, limit, period)
-        self.assertFalse(is_allowed, "Request beyond limit should be denied")
-
-    def assert_algorithm_metadata_format(self, metadata: Dict[str, Any]):
-        """Assert that algorithm metadata has expected format."""
-        required_fields = ["tokens_remaining", "tokens_requested", "bucket_size"]
-        for field in required_fields:
-            self.assertIn(field, metadata, f"Metadata missing field: {field}")
-            self.assertIsInstance(metadata[field], (int, float))
-
-    def assert_algorithm_refill_behavior(
-        self, algorithm, backend, key: str, limit: int, period: int
-    ):
-        """Assert that algorithm refills tokens correctly."""
-        # Consume all tokens
-        for _ in range(limit):
-            algorithm.is_allowed(backend, key, limit, period)
-
-        # Should be denied
-        is_allowed, _ = algorithm.is_allowed(backend, key, limit, period)
-        self.assertFalse(is_allowed)
-
-        # Mock time passage
-        import time
-
-        current_time = time.time()
-        with patch("time.time") as mock_time:
-            mock_time.return_value = current_time + period
-
-            # Should be allowed again after refill
-            is_allowed, metadata = algorithm.is_allowed(backend, key, limit, period)
-            self.assertTrue(is_allowed, "Should be allowed after refill period")
 
         # This is a placeholder for backend-specific recovery testing
         # Subclasses should implement specific recovery scenarios
