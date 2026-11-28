@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now marked in async mode, and a regression test drives async class-based
   and function views through Django's own async handler. Thanks to @mhindery
   for the report (#117).
+- **The async middleware path did ORM work on the event loop.** Now that it is
+  reachable, a user-based key function (the lazy `request.user`), dynamic rules
+  and user tiers raised `SynchronousOnlyOperation`, and analytics events
+  (`RATELIMIT_LOG_EVENTS`) were silently never written. Limit resolution and
+  event logging now run via `sync_to_async`, as Django does for sync code.
 - **Token bucket `Retry-After` advertised the wrong wait.** It was derived from
   the period grid, so a genuine 6 second refill wait was reported as anywhere
   between 5 and 120 seconds depending on where the wall clock happened to sit.

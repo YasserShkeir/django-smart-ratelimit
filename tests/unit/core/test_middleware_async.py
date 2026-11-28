@@ -1,7 +1,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
-from asgiref.sync import iscoroutinefunction
+from asgiref.sync import iscoroutinefunction, sync_to_async
 
 import django
 from django.http import HttpResponse
@@ -174,3 +174,44 @@ async def test_async_views_through_async_handler(url):
         await client.get(url)
         blocked = await client.get(url)
         assert blocked.status_code == 429
+
+
+# Once the async path is reachable, ORM work it does must not run on the event
+# loop: a user key function evaluates the lazy ``request.user`` (session + user
+# lookups) and analytics writes a RateLimitEvent row.
+_ORM_CHAIN_SETTINGS = {
+    **_CHAIN_SETTINGS,
+    "MIDDLEWARE": [
+        "django.contrib.sessions.middleware.SessionMiddleware",
+        "django.contrib.auth.middleware.AuthenticationMiddleware",
+        "django_smart_ratelimit.middleware.RateLimitMiddleware",
+    ],
+    "RATELIMIT_MIDDLEWARE": {
+        **_CHAIN_SETTINGS["RATELIMIT_MIDDLEWARE"],
+        "KEY_FUNCTION": "django_smart_ratelimit.middleware.user_key_function",
+    },
+    "RATELIMIT_LOG_EVENTS": True,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_async_path_runs_orm_work_off_the_event_loop():
+    from django.contrib.auth import get_user_model
+
+    from django_smart_ratelimit.models import RateLimitEvent
+
+    with override_settings(**_ORM_CHAIN_SETTINGS):
+        reset_settings()
+        clear_backend_cache()
+        client = AsyncClient()
+        user = await sync_to_async(get_user_model().objects.create_user)(
+            username="async-117", password="x"
+        )
+        await sync_to_async(client.force_login)(user)
+
+        response = await client.get("/async-fbv/")
+        assert response.status_code == 200
+
+        events = await sync_to_async(list)(RateLimitEvent.objects.all())
+        assert [e.key for e in events] == [f"middleware:user:{user.pk}"]
