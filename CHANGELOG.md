@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.12.2] - 2026-11-28
+
 ### Added
 
 - **Django 6.1 and Python 3.15** are now tested in CI and listed as supported.
