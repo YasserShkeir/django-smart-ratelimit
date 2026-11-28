@@ -8,6 +8,7 @@ and performance characteristics.
 
 import time
 from threading import Thread
+from unittest.mock import patch
 
 import pytest
 
@@ -532,6 +533,31 @@ class TestCircuitBreaker(CircuitBreakerTestCase):
 
 class TestCircuitBreakerRecovery(CircuitBreakerTestCase):
     """Test circuit breaker recovery and state transitions."""
+
+    @patch("time.time")
+    def test_open_to_half_open_transition(self, mock_time):
+        """Circuit should transition to half-open after timeout."""
+        config = CircuitBreakerConfig(
+            failure_threshold=1,
+            recovery_timeout=60,
+            half_open_max_calls=3,
+            name="test_half_open",
+        )
+        cb = CircuitBreaker(config)
+
+        # Start at time 0
+        mock_time.return_value = 0
+        cb.report_failure()  # Opens circuit
+        self.assertEqual(cb.state.value, "open")
+
+        # Advance time past timeout
+        mock_time.return_value = 61
+        # Attempt to make a request should transition to half-open
+        allowed = cb.is_allowed()
+
+        # Should transition to half-open and allow the request
+        self.assertEqual(cb.state.value, "half_open")
+        self.assertTrue(allowed)
 
     def test_half_open_success_closes_breaker(self):
         """Test that successful request in half-open closes the breaker."""
