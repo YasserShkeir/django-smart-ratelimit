@@ -61,15 +61,20 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 ## Testing
 
-The test suite includes 1200+ tests. All contributions must pass tests.
+The test suite has about 1,500 tests. All contributions must pass tests.
 
 ### Test Structure
 
-- `tests/core/` -- Decorators, middleware, utilities
-- `tests/backends/` -- Redis, memory, MongoDB, multi-backend implementations
-- `tests/algorithms/` -- Token bucket, sliding window logic
-- `tests/integration/` -- Django integration tests
-- `tests/performance/` -- Benchmarks
+- `tests/e2e/` -- The main suite: the public API (decorator, middleware, DRF,
+  keys, algorithms, observability) against live memory, Redis, MongoDB,
+  Memcached and database backends. One file per feature.
+- `tests/unit/` -- Pure logic and failure injection: `core/` (decorator,
+  middleware, keys, circuit breaker, headers), `backends/`, `algorithms/`,
+  `adaptive/`, `models/`, `commands/`, plus pipeline, policy lists, OTel and
+  StatsD.
+- `tests/integration/` -- Django integration: DRF throttles, analytics, tiers,
+  quotas, dynamic rules, concurrency limits.
+- `tests/performance/` -- `MetricsCollector` tests.
 
 ### Running Tests
 

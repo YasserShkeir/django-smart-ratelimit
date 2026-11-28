@@ -38,6 +38,7 @@ import pytest
 from django.http import HttpResponse
 
 from django_smart_ratelimit import rate_limit
+from django_smart_ratelimit.enums import Algorithm
 from django_smart_ratelimit.logging import (
     JSONFormatter,
     RateLimitLogEvent,
@@ -46,6 +47,7 @@ from django_smart_ratelimit.logging import (
     log_rate_limit_check,
     set_request_context,
 )
+from django_smart_ratelimit.performance import MetricsCollector
 from django_smart_ratelimit.prometheus import (
     PrometheusMetrics,
     PrometheusMetricsMiddleware,
@@ -53,7 +55,7 @@ from django_smart_ratelimit.prometheus import (
     prometheus_metrics_view,
 )
 
-from .conftest import AuthedUser, exhaust, make_request
+from .conftest import AuthedUser, exhaust, make_request, use_backend
 
 # NOTE: the ``real_backend`` fixture is provided by tests/e2e/conftest.py and is
 # auto-discovered by pytest; it is intentionally NOT imported here (importing a
@@ -157,7 +159,7 @@ class TestPrometheusRealTraffic:
         now reads the context's ``allowed`` / ``backend_name`` (it used to read a
         non-existent ``limited`` / ``backend`` and record every request as
         allowed/unknown), so denials are recorded as denied with a real backend
-        label. (Fixed in v4.1.0; previously a strict xfail.)
+        label.
         """
         PrometheusMetrics.reset()
         view = _build_view("2/m")
@@ -918,3 +920,72 @@ def test_log_event_schema_is_json_serializable_and_keyed():
     assert reloaded["backend"] == "memory"
     assert reloaded["allowed"] is False
     assert reloaded["duration_ms"] == 2.1
+
+
+# ---------------------------------------------------------------------------
+# MetricsCollector is bounded by key
+# ---------------------------------------------------------------------------
+
+
+def test_metrics_collector_is_lru_bounded():
+    """Per-key metrics cannot grow without bound under high key cardinality.
+
+    Aggregate counters stay exact regardless of eviction.
+    """
+    mc = MetricsCollector()
+    mc.reset()
+    mc._max_keys = 100
+    try:
+        for i in range(500):
+            mc.record_request(
+                key=f"ip:{i}", allowed=True, duration_ms=1.0, backend="memory"
+            )
+        assert len(mc._metrics) <= 100
+        assert mc.get_stats()["total_requests"] == 500
+    finally:
+        mc.reset()
+        mc._max_keys = 10000
+
+
+# ---------------------------------------------------------------------------
+# Prometheus middleware counts bucket-algorithm traffic
+# ---------------------------------------------------------------------------
+
+
+def test_prometheus_middleware_records_bucket_path_traffic():
+    """Auto-instrumentation works for token-bucket traffic (request.ratelimit is
+    now attached on the bucket path, not just the sliding/fixed-window path).
+    """
+    from django_smart_ratelimit.prometheus import (
+        PrometheusMetrics,
+        PrometheusMetricsMiddleware,
+        get_prometheus_metrics,
+    )
+
+    from .test_observability_e2e import _counter_value
+
+    with use_backend("memory"):
+
+        @rate_limit(
+            key="ip",
+            rate="2/m",
+            algorithm=Algorithm.TOKEN_BUCKET,
+            algorithm_config={"bucket_size": 2, "refill_rate": 0},
+        )
+        def view(_request):
+            return HttpResponse("ok")
+
+        PrometheusMetrics.reset()
+        middleware = PrometheusMetricsMiddleware(lambda request: view(request))
+        codes = [middleware(make_request(ip="9.1.1.1")).status_code for _ in range(4)]
+        assert codes == [200, 200, 429, 429]
+
+        text = get_prometheus_metrics().generate_metrics()
+        allowed = _counter_value(
+            text, "django_ratelimit_requests_total", result="allowed"
+        )
+        denied = _counter_value(
+            text, "django_ratelimit_requests_total", result="denied"
+        )
+        assert allowed == 2.0
+        assert denied == 2.0

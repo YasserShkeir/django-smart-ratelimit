@@ -55,6 +55,8 @@ from django_smart_ratelimit.integrations.drf import (  # noqa: E402
     UserRateLimitThrottle,
 )
 
+from .conftest import make_request, use_backend
+
 pytestmark = pytest.mark.skipif(
     not DRF_AVAILABLE, reason="Django REST Framework not installed"
 )
@@ -525,3 +527,37 @@ def test_viewset_independent_bucket_per_ip(real_backend):
 
     # Second IP unaffected.
     assert client.get("/items/", REMOTE_ADDR=b).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# A DRF throttle honours its declared bucket algorithm
+# ---------------------------------------------------------------------------
+
+
+def test_drf_throttle_honors_token_bucket_algorithm():
+    """A DRF throttle declaring algorithm='token_bucket' gets burst semantics.
+
+    Pre-fix the throttle always called backend.incr (window counting) and
+    ignored ``algorithm``; a bucket_size larger than the rate had no effect.
+    """
+    pytest.importorskip("rest_framework")
+    from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+    with use_backend("memory"):
+
+        class BurstThrottle(SmartRateLimitThrottle):
+            scope = None
+            rate = "3/m"
+            algorithm = "token_bucket"
+            algorithm_config = {"bucket_size": 5, "refill_rate": 0}
+
+            def get_cache_key(self, request, view):
+                return "drf-regression:token-bucket"
+
+        throttle = BurstThrottle()
+        results = [
+            throttle.allow_request(make_request(ip="203.0.113.9"), None)
+            for _ in range(7)
+        ]
+        # bucket_size=5 admits 5 bursts; plain 3/m window would admit only 3.
+        assert sum(bool(r) for r in results) == 5

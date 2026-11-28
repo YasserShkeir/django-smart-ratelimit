@@ -40,9 +40,16 @@ from django_smart_ratelimit import (
     user_role_key,
 )
 from django_smart_ratelimit.enums import RateLimitKey
+from django_smart_ratelimit.key_functions import get_tenant_key
 from django_smart_ratelimit.policy import get_client_ip
 
-from .conftest import AnonUser, AuthedUser, make_request
+from .conftest import (
+    AnonUser,
+    AuthedUser,
+    make_request,
+    skip_without_redis,
+    use_backend,
+)
 
 OK = 200
 TOO_MANY = 429
@@ -721,3 +728,69 @@ def test_invalid_identifier_type_raises():
 
     with pytest.raises(ImproperlyConfigured):
         get_client_identifier(make_request(), identifier_type="bogus")
+
+
+# ---------------------------------------------------------------------------
+# Tenant key: an authenticated tenant wins over a spoofable query parameter
+# ---------------------------------------------------------------------------
+
+
+def test_tenant_key_prefers_authenticated_user_over_query_param():
+    """An authenticated user's tenant must win over a spoofed ?tenant_id.
+
+    Pre-fix, get_tenant_key read the query parameter first, letting a user whose
+    real tenant is ``A`` rate-limit as tenant ``B`` (cross-tenant bucket
+    poisoning + self-bypass by varying the value).
+    """
+    user = AuthedUser(1)
+    user.tenant_id = "A"
+    key = get_tenant_key(
+        make_request(ip="203.0.113.7", user=user, params={"tenant_id": "B"})
+    )
+    assert "tenant:A" in key
+    assert "tenant:B" not in key
+
+
+def test_tenant_key_uses_query_param_only_when_unauthenticated():
+    """With no authenticated tenant, the query parameter is still honored."""
+    key = get_tenant_key(make_request(ip="203.0.113.8", params={"tenant_id": "Z"}))
+    assert "tenant:Z" in key
+
+
+# ---------------------------------------------------------------------------
+# Unicode and very long key values get their own buckets
+# ---------------------------------------------------------------------------
+
+
+_KEY_BACKENDS = [
+    pytest.param("memory", id="memory"),
+    pytest.param("redis", id="redis", marks=skip_without_redis),
+]
+
+
+@pytest.mark.parametrize("backend_name", _KEY_BACKENDS)
+def test_unicode_and_long_key_values_isolate_buckets(backend_name):
+    """A unicode and a very-long key value each get their own bucket, and an
+    identical value shares one (no collision/truncation).
+    """
+    with use_backend(backend_name):
+
+        def tenant_key(req, *args, **kwargs):
+            return "t:" + req.META.get("HTTP_X_TENANT", "")
+
+        @rate_limit(key=tenant_key, rate="2/m")
+        def view(_request):
+            return HttpResponse("ok")
+
+        def hit(value):
+            request = make_request(ip="203.0.113.77", headers={"X-Tenant": value})
+            return view(request).status_code
+
+        unicode_value = "té-ναμε-🔑-账户"
+        long_value = "x" * 512
+
+        # Each distinct value gets its own 2/min budget.
+        assert [hit(unicode_value) for _ in range(3)] == [200, 200, 429]
+        assert [hit(long_value) for _ in range(3)] == [200, 200, 429]
+        # A different value is unaffected (independent bucket).
+        assert hit("other") == 200

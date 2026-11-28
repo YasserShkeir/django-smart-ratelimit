@@ -1,4 +1,4 @@
-"""Tests for the Phase 3 user-integration feature.
+"""Tests for user tiers, per-user overrides, groups and API keys.
 
 Covers tiers + assignments, per-user overrides, Django-group tier resolution,
 API keys, and the middleware integration (an authenticated user is limited at

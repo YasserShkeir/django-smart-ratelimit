@@ -675,3 +675,35 @@ def test_ratelimit_cleanup_removes_stale_token_buckets():
         assert data["token_buckets"]["deleted"] >= 1
         assert not RateLimitTokenBucket.objects.filter(id=stale.id).exists()
         assert RateLimitTokenBucket.objects.filter(id=fresh.id).exists()
+
+
+# ---------------------------------------------------------------------------
+# The exported CircuitBreakerError catches what the decorator raises
+# ---------------------------------------------------------------------------
+
+
+def test_exported_circuit_breaker_error_catches_what_decorator_raises():
+    """``except CircuitBreakerError`` on the public export catches the open circuit.
+
+    Pre-fix there were two unrelated classes named CircuitBreakerError -- the
+    package exported one while the breaker raised another -- so the documented
+    catch never fired.
+    """
+    # The package-root names, not the circuit_breaker module's imported at the
+    # top of this file for the other tests.
+    import django_smart_ratelimit as pkg
+
+    @pkg.circuit_breaker(failure_threshold=1)
+    def flaky():
+        raise ValueError("boom")
+
+    open_circuit_caught = False
+    for _ in range(4):
+        try:
+            flaky()
+        except ValueError:
+            pass  # the underlying failure that trips the breaker
+        except pkg.CircuitBreakerError:
+            open_circuit_caught = True
+            break
+    assert open_circuit_caught

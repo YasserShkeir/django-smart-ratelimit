@@ -1,4 +1,4 @@
-"""Tests for tier-based rates: tiered() + callable @rate_limit rate (roadmap #76)."""
+"""Tests for tier-based rates: tiered() and a callable @rate_limit rate."""
 
 import time
 

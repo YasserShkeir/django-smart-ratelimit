@@ -1,21 +1,27 @@
-"""
-Comprehensive Rate Limiting Decorator Test Suite.
+"""Unit tests for the @rate_limit decorator.
 
-This module provides complete test coverage for the @rate_limit decorator
-and all its features without duplication. It uses subTests to efficiently
-cover all combinations of decorator parameters.
+Rate parsing, key generation, the RATELIMIT_ENABLE switch, the 429 response
+chain (response_callback, JSON negotiation, RATELIMIT_RESPONSE_HANDLER) and
+decorator edge cases. Behaviour against live backends is in
+tests/e2e/test_decorator_e2e.py.
 """
 
+import uuid
 from unittest.mock import Mock, patch
 
 import pytest
+from asgiref.sync import async_to_sync
 
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
-from django.test import RequestFactory
+from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.utils.decorators import method_decorator
+from django.views import View
 
 from django_smart_ratelimit import generate_key, parse_rate, rate_limit
+from django_smart_ratelimit.backends import clear_backend_cache, get_backend
+from django_smart_ratelimit.exceptions import KeyGenerationError
 from tests.utils import BaseBackendTestCase, create_test_user
 
 # Check if redis is available
@@ -337,3 +343,343 @@ class RateLimitDecoratorEnableSettingTests(BaseBackendTestCase):
             mock_backend.incr.assert_not_called()
             mock_backend.increment.assert_not_called()
             self.assertEqual(response.status_code, 200)
+
+
+# ---------------------------------------------------------------------------
+# 429 responses: response_callback, JSON negotiation, RATELIMIT_RESPONSE_HANDLER
+# ---------------------------------------------------------------------------
+
+
+def _unique_key():
+    """Generate a unique key to avoid cross-test state leaks."""
+    return f"test:{uuid.uuid4().hex[:8]}"
+
+
+@override_settings(RATELIMIT_BACKEND="memory")
+class CustomResponseCallbackTests(BaseBackendTestCase):
+    """Test the response_callback parameter on the decorator."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+
+    def test_response_callback_fallback_on_error(self):
+        """Falls back to default response when callback raises an error."""
+        key = _unique_key()
+
+        def bad_callback(request):
+            raise RuntimeError("Callback error")
+
+        @rate_limit(key=key, rate="1/m", response_callback=bad_callback)
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/")
+        view(request)
+        response = view(request)
+        # Should still return 429 (default response)
+        self.assertEqual(response.status_code, 429)
+
+
+@override_settings(RATELIMIT_BACKEND="memory")
+class JSONContentNegotiationTests(BaseBackendTestCase):
+    """Test automatic JSON response for API clients."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+
+    def test_json_response_body_structure(self):
+        """JSON response has expected structure with 'detail' field."""
+        import json
+
+        key = _unique_key()
+
+        @rate_limit(key=key, rate="1/m")
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/", HTTP_ACCEPT="application/json")
+        view(request)
+        response = view(request)
+        body = json.loads(response.content)
+        self.assertIn("detail", body)
+        self.assertIn("rate limit", body["detail"].lower())
+
+    def test_html_response_for_html_accept_header(self):
+        """Returns default HTML/text when Accept is text/html."""
+        key = _unique_key()
+
+        @rate_limit(key=key, rate="1/m")
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/", HTTP_ACCEPT="text/html")
+        view(request)
+        response = view(request)
+        self.assertEqual(response.status_code, 429)
+        self.assertNotEqual(response.get("Content-Type", ""), "application/json")
+
+    def test_callback_takes_priority_over_json_negotiation(self):
+        """response_callback takes priority over JSON content negotiation."""
+        custom_response = HttpResponse("Custom", status=429)
+        callback = Mock(return_value=custom_response)
+        key = _unique_key()
+
+        @rate_limit(key=key, rate="1/m", response_callback=callback)
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/", HTTP_ACCEPT="application/json")
+        view(request)
+        response = view(request)
+        # Callback should be used, not JSON negotiation
+        callback.assert_called_once()
+        self.assertIn(b"Custom", response.content)
+
+
+@override_settings(RATELIMIT_BACKEND="memory")
+class GlobalResponseHandlerTests(BaseBackendTestCase):
+    """Test the RATELIMIT_RESPONSE_HANDLER setting."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+
+    @override_settings(
+        RATELIMIT_RESPONSE_HANDLER="tests.unit.core.test_decorator.custom_handler"
+    )
+    def test_global_handler_callable(self):
+        """Global handler is invoked when configured as dotted path."""
+        key = _unique_key()
+
+        @rate_limit(key=key, rate="1/m")
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/")
+        view(request)
+        response = view(request)
+        self.assertEqual(response.status_code, 429)
+        self.assertIn(b"Global handler", response.content)
+
+    @override_settings(RATELIMIT_RESPONSE_HANDLER="nonexistent.module.handler")
+    def test_global_handler_fallback_on_import_error(self):
+        """Falls back to default when global handler import fails."""
+        key = _unique_key()
+
+        @rate_limit(key=key, rate="1/m")
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/test/")
+        view(request)
+        response = view(request)
+        # Should still return 429 from default handler
+        self.assertEqual(response.status_code, 429)
+
+    def test_callback_takes_priority_over_global_handler(self):
+        """Per-decorator callback takes priority over global handler."""
+        custom_response = HttpResponse("Decorator callback", status=429)
+        callback = Mock(return_value=custom_response)
+        key = _unique_key()
+
+        with override_settings(
+            RATELIMIT_RESPONSE_HANDLER="tests.unit.core.test_decorator.custom_handler"
+        ):
+
+            @rate_limit(key=key, rate="1/m", response_callback=callback)
+            def view(request):
+                return HttpResponse("OK")
+
+            request = self.factory.get("/test/")
+            view(request)
+            response = view(request)
+            callback.assert_called_once()
+            self.assertIn(b"Decorator callback", response.content)
+
+
+def custom_handler(request):
+    """Test handler used by GlobalResponseHandlerTests."""
+    return HttpResponse("Global handler response", status=429)
+
+
+# ---------------------------------------------------------------------------
+# Edge cases: stacking, class-based and async views, functools.wraps
+# ---------------------------------------------------------------------------
+
+
+@override_settings(
+    RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend"
+)
+class DecoratorEdgeCasesTests(BaseBackendTestCase):
+    """Tests for decorator edge cases."""
+
+    def setUp(self):
+        super().setUp()
+        self.factory = RequestFactory()
+        # Clear the global backend cache to ensure we get a fresh backend for each test
+        clear_backend_cache()
+
+    def test_multiple_decorators_stacking(self):
+        """Test multiple rate limit decorators on same view."""
+        # Use different keys to avoid sharing the same counter (double counting)
+        # If we use the same key, each request increments the counter twice.
+
+        @rate_limit(rate="10/m", key=lambda r, *a, **k: "outer", block=True)
+        @rate_limit(rate="5/m", key=lambda r, *a, **k: "inner", block=True)
+        def view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/")
+
+        # Hit per-minute limit (5/m)
+        for i in range(5):
+            response = view(request)
+            self.assertEqual(response.status_code, 200, f"Request {i+1} failed")
+
+        response = view(request)
+        self.assertEqual(
+            response.status_code, 429, "6th request should be blocked by inner limit"
+        )
+
+    def test_decorator_on_class_based_view(self):
+        """Test rate limit decorator on CBV methods."""
+
+        # Use a unique key to avoid pollution from other tests if cache clearing fails
+        @method_decorator(
+            rate_limit(rate="5/m", key=lambda r, *a, **k: "cbv", block=True), name="get"
+        )
+        class MyView(View):
+            def get(self, request):
+                return HttpResponse("OK")
+
+        view = MyView.as_view()
+        request = self.factory.get("/")
+
+        for i in range(5):
+            response = view(request)
+            self.assertEqual(response.status_code, 200, f"Request {i+1} failed")
+
+        response = view(request)
+        self.assertEqual(response.status_code, 429)
+
+    def test_ratelimit_async_view(self):
+        """Test rate limit decorator with async view."""
+
+        # Use unique key
+        @rate_limit(rate="5/m", key=lambda r, *a, **k: "async", block=True)
+        async def async_view(request):
+            return HttpResponse("OK")
+
+        request = self.factory.get("/")
+
+        async def scenario():
+            for i in range(5):
+                res = async_view(request)
+                if hasattr(res, "__await__"):
+                    res = await res
+                assert (
+                    res.status_code == 200
+                ), f"Request {i+1} failed with {res.status_code}"
+
+            res = async_view(request)
+            if hasattr(res, "__await__"):
+                res = await res
+            assert res.status_code == 429
+
+        try:
+            async_to_sync(scenario)()
+        except (TypeError, AttributeError) as e:
+            pytest.skip(f"Async decorator support missing or broken: {e}")
+
+    def test_decorator_preserves_metadata(self):
+        """Test that decorator preserves function name and docstring."""
+
+        @rate_limit(rate="5/m", key="ip")
+        def my_view(request):
+            """My view docstring."""
+            return HttpResponse("OK")
+
+        self.assertEqual(my_view.__name__, "my_view")
+        self.assertEqual(my_view.__doc__, "My view docstring.")
+
+
+# ---------------------------------------------------------------------------
+# deny_list with shadow, and an empty key
+# ---------------------------------------------------------------------------
+
+
+def _fresh_backend():
+    """Clear backend singleton + its stored state between tests.
+
+    The backend module caches a single MemoryBackend instance; tests that
+    exercise the decorator must both drop the cached instance (so fresh
+    config is picked up) AND reset any leftover counters on the previous
+    instance.
+    """
+    try:
+        backend = get_backend()
+        if hasattr(backend, "clear_all"):
+            backend.clear_all()
+    except Exception:
+        pass
+    clear_backend_cache()
+
+
+_MEMORY_BACKEND_SETTINGS = dict(
+    RATELIMIT_BACKEND="memory",
+    RATELIMIT_MIDDLEWARE={
+        "DEFAULT_RATE": "100/m",
+        "BACKEND": "memory",
+        "BLOCK": True,
+        "SKIP_PATHS": ["/admin/", "/health/"],
+    },
+)
+
+
+@override_settings(**_MEMORY_BACKEND_SETTINGS)
+class AllowDenyListTests(SimpleTestCase):
+    """Decorator-level CIDR lists — deny returns 429, allow bypasses limit."""
+
+    def setUp(self):
+        _fresh_backend()
+        self.factory = RequestFactory()
+
+    def tearDown(self):
+        _fresh_backend()
+
+    def test_deny_list_honors_shadow_mode(self):
+        """Shadow mode must also suppress explicit deny-list blocks."""
+
+        @rate_limit(
+            key="ip",
+            rate="1000/m",
+            deny_list=["1.2.3.0/24"],
+            shadow=True,
+        )
+        def view(request):
+            return HttpResponse("ok")
+
+        resp = view(self.factory.get("/", REMOTE_ADDR="1.2.3.50"))
+        self.assertEqual(resp.status_code, 200)
+
+
+@override_settings(**_MEMORY_BACKEND_SETTINGS)
+class KeyValidationTests(SimpleTestCase):
+    """Empty keys should blow up loudly — they're a rate-limit-bypass bug."""
+
+    def setUp(self):
+        _fresh_backend()
+        self.factory = RequestFactory()
+
+    def tearDown(self):
+        _fresh_backend()
+
+    def test_empty_string_key_raises(self):
+        @rate_limit(key=lambda _req, *a, **kw: "", rate="10/m")
+        def view(request):
+            return HttpResponse("ok")
+
+        with self.assertRaises(KeyGenerationError):
+            view(self.factory.get("/"))

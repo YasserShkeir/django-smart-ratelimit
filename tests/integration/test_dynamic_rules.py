@@ -1,4 +1,4 @@
-"""Tests for the Phase 2 dynamic rate-limit rules feature.
+"""Tests for dynamic rate-limit rules stored in the database.
 
 Covers the RateLimitRule model + validation, the RuleEngine (matching, caching,
 invalidation), the middleware integration (a matching DB rule overrides the

@@ -588,3 +588,157 @@ def test_multibackend_token_bucket_falls_back_to_window():
         clear_backend_cache()
         client.flushdb()
         ov.disable()
+
+
+# ---------------------------------------------------------------------------
+# Native atomic Redis leaky bucket
+# ---------------------------------------------------------------------------
+
+
+@skip_without_redis
+def test_redis_native_leaky_bucket_atomic():
+    from django_smart_ratelimit.backends.redis_backend import RedisBackend
+
+    backend = RedisBackend()
+    key = "e2e:leaky:redis-native"
+    backend.reset(key)
+    # capacity 5, negligible leak during the test -> exactly 5 admitted.
+    decisions = [backend.leaky_bucket_check(key, 5, 0.0001, 1)[0] for _ in range(7)]
+    assert decisions == [True, True, True, True, True, False, False]
+    info = backend.leaky_bucket_info(key, 5, 0.0001)
+    assert info["bucket_level"] > 4.0  # near full, read-only (no mutation)
+    backend.reset(key)
+
+
+# ---------------------------------------------------------------------------
+# Native atomic async Redis leaky bucket
+# ---------------------------------------------------------------------------
+
+
+@skip_without_redis
+@pytest.mark.asyncio
+async def test_async_redis_leaky_bucket_atomic():
+    from django_smart_ratelimit.backends.redis_backend import AsyncRedisBackend
+
+    backend = AsyncRedisBackend()
+    key = "e2e:leaky:async-redis:%d" % int(time.time() * 1000)
+    # capacity 4, negligible leak during the test -> exactly 4 admitted.
+    decisions = []
+    for _ in range(6):
+        allowed, meta = await backend.aleaky_bucket_check(key, 4, 0.0001, 1)
+        decisions.append(allowed)
+    assert decisions == [True, True, True, True, False, False]
+
+    info = await backend.aleaky_bucket_info(key, 4, 0.0001)
+    assert info["bucket_level"] > 3.0  # near full, read-only (no mutation)
+    assert info["space_remaining"] < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit headers on bucket and fixed-window 429s
+# ---------------------------------------------------------------------------
+
+
+def test_sync_token_bucket_429_has_rate_limit_headers():
+    """A sync token-bucket 429 carries machine-readable retry headers."""
+    with use_backend("memory"):
+
+        @rate_limit(
+            key="ip",
+            rate="3/m",
+            algorithm=Algorithm.TOKEN_BUCKET,
+            algorithm_config={"bucket_size": 3, "refill_rate": 0},
+            block=True,
+        )
+        def view(_request):
+            return HttpResponse("ok")
+
+        exhaust(view, 5, ip="203.0.113.21")  # drain the 3-token bucket
+        resp = view(make_request(ip="203.0.113.21"))
+        assert resp.status_code == 429
+        header_names = {k.lower() for k in resp.headers}
+        assert "retry-after" in header_names
+        assert any(name.startswith("x-ratelimit") for name in header_names)
+
+
+@skip_without_redis
+def test_redis_fixed_window_429_has_reset_header():
+    """A Redis fixed_window 429 carries X-RateLimit-Reset / Retry-After.
+
+    Pre-fix, get_reset_time() read the bare key while the counter lived under a
+    clock-aligned suffixed key, so the 429 carried no retry guidance at all.
+    """
+    import redis as redis_module
+
+    redis_module.Redis(host="localhost", port=6379, db=0).flushdb()
+    with use_backend("redis"):
+        with override_settings(RATELIMIT_ALGORITHM="fixed_window"):
+            from django_smart_ratelimit.backends import clear_backend_cache
+
+            clear_backend_cache()
+
+            @rate_limit(
+                key="ip", rate="2/m", algorithm=Algorithm.FIXED_WINDOW, block=True
+            )
+            def view(_request):
+                return HttpResponse("ok")
+
+            exhaust(view, 2, ip="203.0.113.31")
+            resp = view(make_request(ip="203.0.113.31"))
+            assert resp.status_code == 429
+            reset = resp.headers.get("X-RateLimit-Reset")
+            assert reset is not None
+            assert int(reset) > int(time.time())
+
+
+# ---------------------------------------------------------------------------
+# Bucket algorithms when the wall clock steps backward
+# ---------------------------------------------------------------------------
+
+
+class _StrKVBackend:
+    """Minimal key/value backend that round-trips strings and has NO native
+    bucket methods, so the algorithms take their generic Python path (the one
+    whose elapsed-time clamp is under test).
+    """
+
+    def __init__(self):
+        self._store = {}
+
+    def get(self, key):
+        return self._store.get(key)
+
+    def set(self, key, value, *args, **kwargs):
+        self._store[key] = value
+
+
+def test_token_bucket_clock_step_backward_does_not_drain():
+    """A wall-clock step backward must not remove tokens (false rate limiting)."""
+    from django_smart_ratelimit.algorithms.token_bucket import TokenBucketAlgorithm
+
+    backend = _StrKVBackend()
+    algo = TokenBucketAlgorithm(
+        {"bucket_size": 5, "refill_rate": 1.0, "initial_tokens": 5}
+    )
+    times = iter([1000.0, 990.0, 990.0, 990.0])  # second call sees an earlier time
+    algo.get_current_time = lambda: next(times)
+
+    first, _ = algo.is_allowed(backend, "clk", 5, 60, tokens_requested=1)
+    second, _ = algo.is_allowed(backend, "clk", 5, 60, tokens_requested=1)
+    assert first is True
+    assert second is True  # not spuriously blocked by negative elapsed time
+
+
+def test_leaky_bucket_clock_step_backward_does_not_fill():
+    """A wall-clock step backward must not add to the leaky-bucket level."""
+    from django_smart_ratelimit.algorithms.leaky_bucket import LeakyBucketAlgorithm
+
+    backend = _StrKVBackend()
+    algo = LeakyBucketAlgorithm({"bucket_capacity": 3, "leak_rate": 1.0})
+    times = iter([1000.0, 990.0, 990.0, 990.0])
+    algo.get_current_time = lambda: next(times)
+
+    first, _ = algo.is_allowed(backend, "clk2", 3, 60, request_cost=1)
+    second, _ = algo.is_allowed(backend, "clk2", 3, 60, request_cost=1)
+    assert first is True
+    assert second is True

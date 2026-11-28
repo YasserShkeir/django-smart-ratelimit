@@ -1,4 +1,4 @@
-"""Tests for quota management (cumulative long-horizon usage; roadmap #76)."""
+"""Tests for quota management (cumulative long-horizon usage)."""
 
 from datetime import timedelta
 

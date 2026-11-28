@@ -22,15 +22,9 @@ import pytest
 from django.http import HttpResponse, JsonResponse
 
 from django_smart_ratelimit import rate_limit, ratelimit
-from django_smart_ratelimit.enums import RateLimitKey
+from django_smart_ratelimit.enums import Algorithm, RateLimitKey
 
-from .conftest import (
-    AnonUser,
-    AuthedUser,
-    exhaust,
-    make_request,
-    use_backend,
-)
+from .conftest import AnonUser, AuthedUser, exhaust, make_request, use_backend
 
 # Logger that emits the SHADOW_RATE_LIMIT_BLOCK line (see pipeline.py).
 SHADOW_LOGGER = "django_smart_ratelimit.pipeline"
@@ -601,3 +595,33 @@ class TestDatabaseBackend:
             assert resp.status_code == 200
             assert resp.headers["X-RateLimit-Limit"] == "5"
             assert "X-RateLimit-Remaining" in resp.headers
+
+
+# ---------------------------------------------------------------------------
+# request.ratelimit context on every algorithm
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "algorithm,config",
+    [
+        (Algorithm.TOKEN_BUCKET, {"bucket_size": 5}),
+        (Algorithm.SLIDING_WINDOW, None),
+    ],
+)
+def test_decorator_attaches_request_ratelimit_context(algorithm, config):
+    """The decorator attaches request.ratelimit (with .allowed / .backend_name)
+    on the bucket and window paths alike.
+    """
+    with use_backend("memory"):
+
+        @rate_limit(key="ip", rate="5/m", algorithm=algorithm, algorithm_config=config)
+        def view(_request):
+            return HttpResponse("ok")
+
+        request = make_request(ip="9.2.2.2")
+        view(request)
+        ctx = getattr(request, "ratelimit", None)
+        assert ctx is not None
+        assert ctx.allowed is True
+        assert ctx.backend_name == "MemoryBackend"

@@ -11,6 +11,7 @@ from django_smart_ratelimit.adaptive import (
     LatencyLoadIndicator,
     LoadIndicator,
     MemoryLoadIndicator,
+    TimeOfDayIndicator,
     create_adaptive_limiter,
     get_adaptive_limiter,
     register_adaptive_limiter,
@@ -659,3 +660,25 @@ class TestAdaptiveRateLimiterIntegration:
             connection_indicator.increment()
 
         assert limiter.get_effective_limit() == 10  # 80% load, above threshold
+
+
+# ---------------------------------------------------------------------------
+# TimeOfDayIndicator
+# ---------------------------------------------------------------------------
+
+
+def test_time_of_day_indicator_peak_and_off_peak():
+    from django.utils import timezone
+
+    hour = timezone.localtime(timezone.now()).hour
+    peak = TimeOfDayIndicator(peak_hours=[hour], peak_load=0.9, off_peak_load=0.1)
+    assert peak.get_load() == 0.9
+    off = TimeOfDayIndicator(
+        peak_hours=[(hour + 1) % 24], peak_load=0.9, off_peak_load=0.1
+    )
+    assert off.get_load() == 0.1
+
+
+def test_time_of_day_indicator_clamps_loads():
+    ind = TimeOfDayIndicator(peak_hours=[], peak_load=5.0, off_peak_load=-2.0)
+    assert ind.get_load() == 0.0  # off-peak (-2 clamped to 0)
