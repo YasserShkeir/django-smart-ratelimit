@@ -172,9 +172,15 @@ def flush_store(name):
         elif name == "memcached":
             from pymemcache.client.base import Client
 
-            Client(
+            client = Client(
                 (MEMCACHED_HOST, MEMCACHED_PORT), connect_timeout=1, timeout=1
-            ).flush_all()
+            )
+            # Wait for the server's OK. pymemcache sends flush_all with
+            # noreply by default, so the flush could be applied after the
+            # test's first write on the backend's own connection and wipe
+            # that count (CI saw [1, 1, 2] for three increments).
+            client.flush_all(noreply=False)
+            client.close()
         elif name == "memory":
             backend = get_backend()
             if hasattr(backend, "clear_all"):
