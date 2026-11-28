@@ -580,6 +580,17 @@ class TestMultiBackend(TestCase):
             count = multi_backend.get_count("test_key")
             assert count == 1
 
+            # backend3 is never tried by first_healthy, so only the background
+            # health thread marks it unhealthy. Wait for that first pass rather
+            # than racing it.
+            deadline = time.time() + 5
+            while (
+                multi_backend.get_backend_status()["backend3"]["healthy"]
+                and time.time() < deadline
+            ):
+                time.sleep(0.01)
+            multi_backend.shutdown()
+
             # Check status
             status = multi_backend.get_backend_status()
             assert not status["backend1"]["healthy"]

@@ -171,7 +171,9 @@ addopts = [
     "--disable-warnings",
 ]
 testpaths = ["tests"]
-norecursedirs = ["tests/test_project/scripts"]
+# tests/test_project is the demo project integration_tests.yml runs with
+# runserver; it holds no pytest tests.
+norecursedirs = ["tests/test_project"]
 python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
