@@ -1,4 +1,4 @@
-"""Multi-tenant rate limiting (roadmap Phase 5.5).
+"""Multi-tenant rate limiting.
 
 Extracts a tenant identifier from a request (header, subdomain, JWT claim, or the
 authenticated user), exposes a ``tenant_key`` key function, and resolves a

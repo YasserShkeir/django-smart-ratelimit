@@ -1,4 +1,4 @@
-"""StatsD metrics exporter (roadmap Phase 5.1.3).
+"""StatsD metrics exporter.
 
 A dependency-free, fire-and-forget StatsD client and a ``StatsDMetrics`` facade
 mirroring the :class:`~django_smart_ratelimit.prometheus.PrometheusMetrics` API

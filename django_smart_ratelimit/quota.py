@@ -1,4 +1,4 @@
-"""Quota management: cumulative, long-horizon usage limits (roadmap #76).
+"""Quota management: cumulative, long-horizon usage limits.
 
 Unlike rate limiting (requests per short window), a *quota* tracks total usage
 over a long period that resets on a calendar boundary, e.g. "10,000 requests per
@@ -81,7 +81,7 @@ def consume_quota(
     scope: str = "",
     cost: int = 1,
 ) -> Tuple[bool, Dict[str, Any]]:
-    """Atomically consume ``cost`` from the quota for ``key`` (roadmap #76).
+    """Atomically consume ``cost`` from the quota for ``key``.
 
     Resets the counter when the period has rolled over, then allows and charges
     the request if it fits under ``limit``. Returns ``(allowed, info)`` where
@@ -162,7 +162,7 @@ def quota(
     block: bool = True,
     response_callback: Optional[Callable] = None,
 ) -> Callable:
-    """Enforce a cumulative usage quota for ``key`` (roadmap #76).
+    """Enforce a cumulative usage quota for ``key``.
 
     Args:
         key: Quota key or callable (resolved like ``@rate_limit``'s key).
