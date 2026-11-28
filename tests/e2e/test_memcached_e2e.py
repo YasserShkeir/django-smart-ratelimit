@@ -130,10 +130,13 @@ def test_scenario_login_brute_force_throttle():
 
 def test_scenario_api_quota_per_api_key():
     """Per-API-key quota: each key gets its own budget via a header key."""
+    # A per-run namespace, so no counter left by an earlier test or run on the
+    # shared server can leak into this one.
+    run = _uid()
     with use_backend("memcached"):
 
         @rate_limit(
-            key=lambda r, *a, **k: f"apikey:{r.headers.get('X-API-Key', 'anon')}",
+            key=lambda r, *a, **k: f"apikey:{run}:{r.headers.get('X-API-Key', 'anon')}",
             rate="4/m",
             algorithm="fixed_window",
         )
@@ -145,7 +148,11 @@ def test_scenario_api_quota_per_api_key():
 
         gold = [call("gold") for _ in range(5)]
         silver = [call("silver") for _ in range(2)]
-        assert gold == [200, 200, 200, 200, 429]
+        # Read the stored counter before asserting on the responses, so a
+        # failure reports what the backend actually recorded for the burst.
+        gold_count = get_backend().get_count(f"apikey:{run}:gold", 60)
+        assert gold == [200, 200, 200, 200, 429], f"stored count={gold_count}"
+        assert gold_count == 5
         assert silver == [200, 200]  # separate key, separate quota
 
 

@@ -19,6 +19,16 @@ from django.utils import timezone
 
 from django_smart_ratelimit.models import RateLimitTokenBucket
 
+# The refill maths reads the wall clock. Comparing a live refill against a tight
+# tolerance flaked on slow CI runners (50.588 tokens where 50 +/- 0.1 was
+# expected), so every test in this module runs on one frozen instant.
+_FROZEN_NOW = timezone.now()
+
+
+@pytest.fixture(autouse=True)
+def _freeze_now(monkeypatch):
+    monkeypatch.setattr(timezone, "now", lambda: _FROZEN_NOW)
+
 
 @pytest.fixture
 def bucket_data():
@@ -118,8 +128,7 @@ class TestRateLimitTokenBucketCalculateTokens:
 
         current = bucket.calculate_current_tokens()
 
-        # Should be approximately 50 (may have tiny time difference)
-        assert 49.9 <= current <= 50.1
+        assert current == pytest.approx(50.0)
 
     def test_calculate_tokens_with_refill(self, bucket_data):
         """Test tokens calculation with time elapsed for refill."""
@@ -131,7 +140,7 @@ class TestRateLimitTokenBucketCalculateTokens:
         current = bucket.calculate_current_tokens()
 
         # 50 + (3 seconds * 10 tokens/sec) = 80
-        assert 79.9 <= current <= 80.1
+        assert current == pytest.approx(80.0)
 
     def test_calculate_tokens_caps_at_bucket_size(self, bucket_data):
         """Test that tokens don't exceed bucket_size."""
@@ -157,7 +166,7 @@ class TestRateLimitTokenBucketCalculateTokens:
         current = bucket.calculate_current_tokens()
 
         # 0 + (10 seconds * 5 tokens/sec) = 50
-        assert 49.9 <= current <= 50.1
+        assert current == pytest.approx(50.0)
 
     def test_calculate_tokens_slow_refill_rate(self, bucket_data):
         """Test calculation with slow refill rate."""
@@ -169,7 +178,7 @@ class TestRateLimitTokenBucketCalculateTokens:
         current = bucket.calculate_current_tokens()
 
         # 10 + (100 seconds * 0.1 tokens/sec) = 20
-        assert 19.9 <= current <= 20.1
+        assert current == pytest.approx(20.0)
 
 
 @pytest.mark.django_db
@@ -185,8 +194,7 @@ class TestRateLimitTokenBucketConsume:
 
         assert result is True
         bucket.refresh_from_db()
-        # Tokens should be approximately 40 (allowing for tiny time delta)
-        assert 39.0 <= bucket.tokens <= 41.0
+        assert bucket.tokens == pytest.approx(40.0)
 
     def test_consume_single_token(self, bucket_data):
         """Test consuming single token (default)."""
@@ -197,7 +205,7 @@ class TestRateLimitTokenBucketConsume:
 
         assert result is True
         bucket.refresh_from_db()
-        assert 98.9 <= bucket.tokens <= 99.1
+        assert bucket.tokens == pytest.approx(99.0)
 
     def test_consume_insufficient_tokens(self, bucket_data):
         """Test consumption fails when insufficient tokens."""
@@ -221,8 +229,7 @@ class TestRateLimitTokenBucketConsume:
 
         assert result is True
         bucket.refresh_from_db()
-        # Should be at or very near 0
-        assert bucket.tokens <= 0.1
+        assert bucket.tokens == pytest.approx(0.0)
 
     def test_consume_updates_last_update(self, bucket_data):
         """Test that consume updates last_update timestamp."""
@@ -233,9 +240,7 @@ class TestRateLimitTokenBucketConsume:
         bucket.consume(1)
 
         bucket.refresh_from_db()
-        # last_update should be recent
-        time_diff = abs((timezone.now() - bucket.last_update).total_seconds())
-        assert time_diff < 1
+        assert bucket.last_update == timezone.now()
 
     def test_consume_with_refill_calculation(self, bucket_data):
         """Test consume accounts for refilled tokens."""
@@ -249,8 +254,7 @@ class TestRateLimitTokenBucketConsume:
 
         assert result is True
         bucket.refresh_from_db()
-        # Should have about 5 tokens remaining
-        assert 4.0 <= bucket.tokens <= 6.0
+        assert bucket.tokens == pytest.approx(5.0)
 
 
 @pytest.mark.django_db
@@ -277,7 +281,7 @@ class TestRateLimitTokenBucketTimeUntilTokens:
         # At 5 tokens/sec, need 4 seconds
         wait_time = bucket.time_until_tokens(30)
 
-        assert 3.9 <= wait_time <= 4.1
+        assert wait_time == pytest.approx(4.0)
 
     def test_time_until_tokens_empty_bucket(self, bucket_data):
         """Test calculation with empty bucket."""
@@ -290,7 +294,7 @@ class TestRateLimitTokenBucketTimeUntilTokens:
         # At 10 tokens/sec, need 5 seconds
         wait_time = bucket.time_until_tokens(50)
 
-        assert 4.9 <= wait_time <= 5.1
+        assert wait_time == pytest.approx(5.0)
 
     def test_time_until_tokens_accounts_for_partial_refill(self, bucket_data):
         """Test that partial refill is accounted for."""
@@ -304,7 +308,7 @@ class TestRateLimitTokenBucketTimeUntilTokens:
         # At 10 tokens/sec, need 2 more seconds
         wait_time = bucket.time_until_tokens(50)
 
-        assert 1.9 <= wait_time <= 2.1
+        assert wait_time == pytest.approx(2.0)
 
     def test_time_until_tokens_zero_refill_rate(self, bucket_data):
         """Test that a zero refill rate does not raise ZeroDivisionError."""
@@ -474,7 +478,7 @@ class TestRateLimitTokenBucketRealWorldScenarios:
         # Burst: consume 50 tokens at once
         assert bucket.consume(50) is True
         bucket.refresh_from_db()
-        assert 49.0 <= bucket.tokens <= 51.0
+        assert bucket.tokens == pytest.approx(50.0)
 
         # Try to consume another 60 - should fail (only ~50 available)
         # Note: No time has passed in test, so no refill

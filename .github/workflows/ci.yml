@@ -214,17 +214,30 @@ jobs:
         env:
           REDIS_URL: redis://localhost:6379/0
           MONGODB_URL: mongodb://localhost:27017/test
+          # Fail instead of skipping when a service container is down, so a
+          # dead Redis/Mongo/Memcached cannot produce a green run.
+          RATELIMIT_E2E_REQUIRE_SERVICES: "1"
 
       - name: Run tests with coverage
         # The coverage cell runs the suite against PostgreSQL (via DATABASE_URL)
         # so the DB concurrency/atomicity tests -- which SQLite cannot reproduce
         # -- actually execute. Other cells run on SQLite.
+        #
+        # `coverage run` rather than `pytest --cov`: the package registers a
+        # pytest11 plugin (django_smart_ratelimit.testing), which pytest loads
+        # before pytest-cov starts measuring. Under `--cov` every import-time
+        # line (imports, def and class statements) is reported as missed, which
+        # under-reports coverage by about 12 points.
         if: ${{ matrix.coverage }}
-        run: pytest -m "not benchmark" --cov=django_smart_ratelimit --cov-report=xml --cov-report=term-missing --cov-fail-under=68
+        run: |
+          coverage run --branch -m pytest -m "not benchmark"
+          coverage xml
+          coverage report --fail-under=80
         env:
           REDIS_URL: redis://localhost:6379/0
           MONGODB_URL: mongodb://localhost:27017/test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ratelimit_test
+          RATELIMIT_E2E_REQUIRE_SERVICES: "1"
 
       - name: Upload coverage to Codecov
         if: ${{ matrix.coverage }}
