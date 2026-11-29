@@ -83,6 +83,9 @@ RATELIMIT_TRUST_FORWARDED_HEADERS = False
 With `RATELIMIT_TRUSTED_PROXIES` set, a direct client's forwarded headers are ignored and a
 client cannot move the result by prepending fake chain entries.
 
+If you set neither, `manage.py check` reports the warning `django_smart_ratelimit.W001`. To
+keep the historical behaviour without the warning, set `RATELIMIT_TRUST_FORWARDED_HEADERS = True`.
+
 Whether or not you configure the above, your edge proxy (nginx / load balancer / CDN) should
 still **overwrite** the forwarded header with the real peer address and **strip** any
 client-supplied `X-Forwarded-For` / `X-Real-IP` / `CF-Connecting-IP` values on inbound

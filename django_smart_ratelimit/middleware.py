@@ -562,7 +562,9 @@ def user_key_function(request: HttpRequest) -> str:
     Returns:
         Rate limit key based on user ID or IP for anonymous users
     """
-    if request.user.is_authenticated:
+    # request.user can be missing (no auth middleware) or None (DRF with
+    # UNAUTHENTICATED_USER = None); both used to raise AttributeError.
+    if getattr(getattr(request, "user", None), "is_authenticated", False):
         return f"middleware:user:{getattr(request.user, 'id', None)}"
     else:
         return default_key_function(request)

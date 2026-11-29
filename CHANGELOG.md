@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ratelimit_cleanup --events-days N` also deletes logged `RateLimitEvent`
   rows older than N days. Without it, events are kept as before.
+- A Django system check, `django_smart_ratelimit.W001`, warns when neither
+  `RATELIMIT_TRUST_FORWARDED_HEADERS` nor `RATELIMIT_TRUSTED_PROXIES` is set
+  (then any client can choose its IP with `X-Forwarded-For`). The default is
+  unchanged; set either option, or silence the check, to hide it.
 - `RATELIMIT_MEMCACHED["MAX_POOL_SIZE"]`: an optional cap on the Memcached
   backend's pooled connections per server (default: unbounded, pymemcache's
   default).
@@ -148,6 +152,15 @@ the package and its pytest plugin stays silent.
 - **The quota admin let you edit `limit`, but the next request wrote the
   decorator's limit back,** so the edit was never enforced. The admin now
   shows `limit` read-only; the limit comes from `@quota` / `consume_quota`.
+- **`request.user = None` crashed the user-keyed functions** (DRF with
+  `UNAUTHENTICATED_USER = None`): `get_user_key`, `user_or_ip_key`,
+  `get_tenant_key`, `composite_key`, `user:{...}` key templates, the
+  middleware's `user_key_function`, `is_authenticated_user`,
+  `RateLimitContext.user_id` and DRF's `UserRateLimitThrottle` raised
+  `AttributeError`. They now treat it as anonymous.
+- **`extract_tenant` read an IP host as a subdomain**: `Host: 10.0.0.1` gave
+  tenant `"10"`. The host now comes from `request.get_host()`, which applies
+  `ALLOWED_HOSTS`.
 - **A view that raised ran twice under `token_bucket` or `leaky_bucket`.** The
   view's own exception was caught as an algorithm failure and the request fell
   back to window counting, which called the view again (two side effects for
@@ -239,6 +252,15 @@ actually use that algorithm instead of counting fixed windows.
     `redis-py` 4.2 or later.
   - The README's DRF and Observability links pointed at the installation page.
 - The 4.6.0 entry below had lost its heading and read as part of 4.7.0.
+
+### Security
+
+- **`extract_tenant` / `tenant_key` let a signed-in user pick another
+  tenant.** The client's `X-Tenant-ID` header was checked before the
+  authenticated user's `tenant_id`, so a user could spend another tenant's
+  quota (or escape their own) by naming it. The user's tenant now comes first;
+  the header still names the tenant for requests without one.
+  `key_functions.get_tenant_key` already worked this way.
 
 ## [4.12.2] - 2026-11-28
 

@@ -186,7 +186,9 @@ RATELIMIT_TRUST_FORWARDED_HEADERS = True
 ```
 
 Defaults are backward compatible: when neither setting is configured, the first
-present forwarded header is trusted (the historical behavior). See the deployment
+present forwarded header is trusted (the historical behavior). Django's system
+checks then report `django_smart_ratelimit.W001`; setting either option (to any
+value) silences it, or list it in `SILENCED_SYSTEM_CHECKS`. See the deployment
 guide for the security rationale.
 
 ## Circuit Breaker Configuration

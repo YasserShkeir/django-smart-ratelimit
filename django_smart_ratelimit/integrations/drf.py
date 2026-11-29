@@ -200,7 +200,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
         """
         from django_smart_ratelimit.key_functions import get_ip_key
 
-        if hasattr(request, "user") and request.user.is_authenticated:
+        if getattr(getattr(request, "user", None), "is_authenticated", False):
             user_id = getattr(request.user, "id", None)
             if user_id:
                 return f"user:{user_id}"
@@ -525,7 +525,7 @@ class UserRateLimitThrottle(SmartRateLimitThrottle):
         """Return user ID if authenticated, else IP address."""
         from django_smart_ratelimit.key_functions import get_ip_key
 
-        if hasattr(request, "user") and request.user.is_authenticated:
+        if getattr(getattr(request, "user", None), "is_authenticated", False):
             user_id = getattr(request.user, "id", None)
             if user_id:
                 return f"user:{user_id}"
