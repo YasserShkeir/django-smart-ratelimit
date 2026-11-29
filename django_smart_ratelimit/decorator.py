@@ -8,6 +8,7 @@ to Django views or any callable to enforce rate limiting.
 import functools
 import importlib
 import logging
+import math
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, Union, cast
 
@@ -190,6 +191,26 @@ def _calculate_stable_reset_time_sliding_window(
     return int(current_time + period)
 
 
+def _sliding_window_exit(
+    backend_instance: Any, limit_key: str, period: int
+) -> Optional[float]:
+    """When the oldest recorded request leaves ``limit_key``'s window, if known.
+
+    The Redis backends answer from the window itself; the others' sliding
+    ``get_reset_time()`` already reports the oldest entry's expiry.
+    """
+    exit_time = getattr(backend_instance, "_sliding_window_exit", None)
+    value = (
+        exit_time(limit_key, period)
+        if exit_time is not None
+        else backend_instance.get_reset_time(limit_key)
+    )
+    # Mocks and unexpected values fall back to the default reset time.
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
 def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
     """Get reset time from backend with fallback."""
     # Get alignment setting
@@ -201,8 +222,6 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
         align_to_clock = True  # Default to clock-aligned
 
     try:
-        reset_time = backend_instance.get_reset_time(limit_key)
-
         # Check if backend supports stable reset time for sliding window
         if hasattr(backend_instance, "get_stable_reset_time"):
             return backend_instance.get_stable_reset_time(limit_key, period)
@@ -216,12 +235,19 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
             or (getattr(backend_instance, "config", None) or {}).get("algorithm")
         )
 
-        # For sliding window algorithms, provide stable reset time
-        # by calculating when the oldest request in the window will expire
+        # Sliding window: capacity frees up when the oldest recorded request
+        # leaves the window. The next clock boundary used here before could
+        # come earlier, so a client that waited Retry-After was rejected again.
         if backend_algo == "sliding_window":
+            oldest_exit = _sliding_window_exit(backend_instance, limit_key, period)
+            if oldest_exit is not None and oldest_exit > time.time():
+                # Rounded up, so a client that waits this long is let in.
+                return math.floor(oldest_exit) + 1
             return _calculate_stable_reset_time_sliding_window(
                 period, align_to_clock, limit_key=limit_key
             )
+
+        reset_time = backend_instance.get_reset_time(limit_key)
 
         # Fixed window: the backend's TTL-based reset can be unavailable -- e.g.
         # Redis in clock-aligned mode stores the counter under a time-bucketed

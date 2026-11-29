@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional, Tuple, cast
 
 # The base of DatabaseError *and* InterfaceError ("connection already closed"),
 # which is not a DatabaseError and used to escape the fail-open handling.
+from django.db import DatabaseError  # noqa: F401  (importable from here in 4.12)
 from django.db import Error as DBError
 from django.db import connection, transaction
 from django.db.models import F
@@ -474,10 +475,12 @@ class DatabaseBackend(BaseBackend):
         if self._algorithm == "sliding_window":
             from ..models import RateLimitEntry
 
-            # For sliding window, reset time is when the oldest entry expires
+            # For sliding window, reset time is when the oldest live entry
+            # expires (an expired one not yet cleaned up gave a past time).
             oldest = (
                 RateLimitEntry.objects.filter(
                     key=normalized_key,
+                    expires_at__gt=timezone.now(),
                 )
                 .order_by("timestamp")
                 .first()

@@ -77,8 +77,10 @@ The backend supports four algorithms:
   `leaky_bucket_check()`.
 
 The algorithm used for `incr()` / `check_rate_limit()` (what the decorator and
-middleware call) is `fixed_window` or `sliding_window`. Pass the algorithm to
-the backend through `RATELIMIT_BACKEND_CONFIG`:
+middleware call) is `fixed_window` or `sliding_window`. The database backend
+uses `fixed_window` unless you set `algorithm` in its backend config; it does
+not read `RATELIMIT_ALGORITHM`. Pass the algorithm to the backend through
+`RATELIMIT_BACKEND_CONFIG`:
 
 ```python
 # settings.py
