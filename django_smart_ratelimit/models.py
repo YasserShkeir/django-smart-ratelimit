@@ -17,6 +17,10 @@ from typing import Any
 from django.db import models
 from django.utils import timezone
 
+from ._deprecation import deprecated
+
+_HELPER_HINT = "The database backend does its own atomic queries and never calls it."
+
 
 class RateLimitCounter(models.Model):
     """Stores rate limit counters for fixed window algorithm.
@@ -195,6 +199,7 @@ class RateLimitEntry(models.Model):
         return total_deleted
 
     @classmethod
+    @deprecated(_HELPER_HINT)
     def count_in_window(cls, key: str, window_start: datetime) -> int:
         """Count entries for a key within a time window.
 
@@ -271,7 +276,7 @@ class RateLimitTokenBucket(models.Model):
     def __str__(self) -> str:
         return f"{self.key}: {self.tokens:.1f}/{self.bucket_size} tokens"
 
-    def calculate_current_tokens(self) -> float:
+    def _calculate_current_tokens(self) -> float:
         """Calculate current tokens based on time elapsed since last update.
 
         Returns:
@@ -282,6 +287,12 @@ class RateLimitTokenBucket(models.Model):
         refilled = self.tokens + (elapsed_seconds * self.refill_rate)
         return min(refilled, self.bucket_size)
 
+    @deprecated(_HELPER_HINT)
+    def calculate_current_tokens(self) -> float:
+        """Deprecated: current tokens after refill (see _calculate_current_tokens)."""
+        return self._calculate_current_tokens()
+
+    @deprecated(_HELPER_HINT)
     def consume(self, tokens_requested: int = 1) -> bool:
         """Attempt to consume tokens from the bucket.
 
@@ -298,7 +309,7 @@ class RateLimitTokenBucket(models.Model):
             This method saves the model. For atomic operations in
             concurrent environments, use the DatabaseBackend methods.
         """
-        current_tokens = self.calculate_current_tokens()
+        current_tokens = self._calculate_current_tokens()
         if current_tokens >= tokens_requested:
             self.tokens = current_tokens - tokens_requested
             self.last_update = timezone.now()
@@ -306,6 +317,7 @@ class RateLimitTokenBucket(models.Model):
             return True
         return False
 
+    @deprecated(_HELPER_HINT)
     def time_until_tokens(self, tokens_needed: int) -> float:
         """Calculate time until specified tokens are available.
 
@@ -316,7 +328,7 @@ class RateLimitTokenBucket(models.Model):
             Seconds until tokens are available (0 if already available,
             ``float("inf")`` if the bucket never refills)
         """
-        current_tokens = self.calculate_current_tokens()
+        current_tokens = self._calculate_current_tokens()
         if current_tokens >= tokens_needed:
             return 0.0
         if self.refill_rate <= 0:
@@ -416,7 +428,7 @@ class RateLimitLeakyBucket(models.Model):
     def __str__(self) -> str:
         return f"{self.key}: {self.level:.1f}/{self.bucket_capacity} level"
 
-    def calculate_current_level(self) -> float:
+    def _calculate_current_level(self) -> float:
         """Calculate current bucket level after leaking.
 
         Returns:
@@ -427,6 +439,12 @@ class RateLimitLeakyBucket(models.Model):
         leaked_amount = elapsed_seconds * self.leak_rate
         return max(0, self.level - leaked_amount)
 
+    @deprecated(_HELPER_HINT)
+    def calculate_current_level(self) -> float:
+        """Deprecated: current level after leaking (see _calculate_current_level)."""
+        return self._calculate_current_level()
+
+    @deprecated(_HELPER_HINT)
     def add_request(self, request_cost: int = 1) -> bool:
         """Attempt to add a request to the bucket.
 
@@ -443,7 +461,7 @@ class RateLimitLeakyBucket(models.Model):
             This method saves the model. For atomic operations in
             concurrent environments, use the DatabaseBackend methods.
         """
-        current_level = self.calculate_current_level()
+        current_level = self._calculate_current_level()
         new_level = current_level + request_cost
 
         if new_level <= self.bucket_capacity:
@@ -459,9 +477,10 @@ class RateLimitLeakyBucket(models.Model):
         Returns:
             Space remaining in the bucket
         """
-        current_level = self.calculate_current_level()
+        current_level = self._calculate_current_level()
         return max(0, self.bucket_capacity - current_level)
 
+    @deprecated(_HELPER_HINT)
     def time_until_space(self, space_needed: int = 1) -> float:
         """Calculate time until enough space is available.
 
@@ -471,7 +490,7 @@ class RateLimitLeakyBucket(models.Model):
         Returns:
             Seconds until space is available (0 if already available)
         """
-        current_level = self.calculate_current_level()
+        current_level = self._calculate_current_level()
         available_space = self.bucket_capacity - current_level
 
         if available_space >= space_needed:

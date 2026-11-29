@@ -12,76 +12,7 @@ from django_smart_ratelimit.adaptive import (
     register_adaptive_limiter,
     unregister_adaptive_limiter,
 )
-from django_smart_ratelimit.decorator import _apply_adaptive_limit, rate_limit
-
-
-class TestApplyAdaptiveLimit:
-    """Tests for _apply_adaptive_limit helper function."""
-
-    def test_none_adaptive_returns_base_limit(self):
-        """Test that None adaptive returns the base limit unchanged."""
-        result = _apply_adaptive_limit(None, 100)
-        assert result == 100
-
-    def test_string_adaptive_looks_up_registered(self):
-        """Test that string adaptive looks up registered limiter."""
-        mock_indicator = MagicMock()
-        mock_indicator.get_load.return_value = 0.0
-        mock_indicator.name = "mock"
-
-        limiter = AdaptiveRateLimiter(
-            base_limit=100,
-            min_limit=10,
-            max_limit=200,
-            indicators=[mock_indicator],
-            update_interval=0,
-        )
-
-        register_adaptive_limiter("test_lookup", limiter)
-
-        try:
-            result = _apply_adaptive_limit("test_lookup", 100)
-            # With 0 load, should return max_limit
-            assert result == 200
-        finally:
-            unregister_adaptive_limiter("test_lookup")
-
-    def test_string_adaptive_not_found_returns_base(self):
-        """Test that unregistered string returns base limit."""
-        result = _apply_adaptive_limit("nonexistent", 100)
-        assert result == 100
-
-    def test_instance_adaptive_used_directly(self):
-        """Test that AdaptiveRateLimiter instance is used directly."""
-        mock_indicator = MagicMock()
-        mock_indicator.get_load.return_value = 1.0  # Max load
-        mock_indicator.name = "mock"
-
-        limiter = AdaptiveRateLimiter(
-            base_limit=100,
-            min_limit=10,
-            max_limit=200,
-            indicators=[mock_indicator],
-            smoothing_factor=1.0,
-            update_interval=0,
-        )
-
-        result = _apply_adaptive_limit(limiter, 100)
-        # With max load, should return min_limit
-        assert result == 10
-
-    def test_invalid_type_returns_base_limit(self):
-        """Test that invalid adaptive type returns base limit."""
-        result = _apply_adaptive_limit(12345, 100)  # Invalid type
-        assert result == 100
-
-    def test_exception_handling_returns_base_limit(self):
-        """Test that exceptions in limiter return base limit."""
-        mock_limiter = MagicMock(spec=AdaptiveRateLimiter)
-        mock_limiter.get_effective_limit.side_effect = RuntimeError("Test error")
-
-        result = _apply_adaptive_limit(mock_limiter, 100)
-        assert result == 100
+from django_smart_ratelimit.decorator import rate_limit
 
 
 @pytest.mark.django_db

@@ -8,6 +8,7 @@ import time
 import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
+from .._deprecation import deprecated, suppressed
 from ..messages import LOG_BACKEND_INIT_FAILED
 from .base import BaseBackend
 from .factory import BackendFactory
@@ -39,6 +40,9 @@ from .utils import (
 logger = logging.getLogger(__name__)
 
 
+@deprecated(
+    "MultiBackend runs its own health checks; read MultiBackend.get_backend_status()."
+)
 class BackendHealthChecker:
     """Health checker for backends."""
 
@@ -167,16 +171,18 @@ class MultiBackend(BaseBackend):
             "fallback_strategy",
             settings.multi_backend_strategy,
         )
-        self.health_checker = BackendHealthChecker(
-            check_interval=kwargs.get(
-                "health_check_interval",
-                settings.health_check_interval,
-            ),
-            timeout=kwargs.get(
-                "health_check_timeout",
-                settings.health_check_timeout,
-            ),
-        )
+        # Internal use of the deprecated class: no warning for MultiBackend users.
+        with suppressed():
+            self.health_checker = BackendHealthChecker(
+                check_interval=kwargs.get(
+                    "health_check_interval",
+                    settings.health_check_interval,
+                ),
+                timeout=kwargs.get(
+                    "health_check_timeout",
+                    settings.health_check_timeout,
+                ),
+            )
 
         # Initialize backends from configuration
         backend_configs = kwargs.get(

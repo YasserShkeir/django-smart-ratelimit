@@ -158,8 +158,9 @@ class MemcachedBackend(BaseBackend):
                 f"memcached backend increment failed for key {key}: {e}",
                 level="error",
             )
-            allowed, _ = self._handle_backend_error("incr", key, e)
-            return 0 if allowed else 9999
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("incr", key, e)
+            return 0
 
     def get_count(self, key: str, period: int = 60) -> int:
         """Return the current counter for ``key`` (0 if absent)."""

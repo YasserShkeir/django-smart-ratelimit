@@ -11,8 +11,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 
+from .._deprecation import deprecated
 from ..exceptions import BackendError, CircuitBreakerOpen
 from ..messages import LOG_BACKEND_OPERATION_FAILED
+
+_CB_HINT = "Call the operation directly; the Redis backends consult the circuit breaker themselves."
+_HEALTH_HINT = "Use the backend's health_check() and get_circuit_breaker_status()."
+
 
 logger = logging.getLogger(__name__)
 
@@ -445,6 +450,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
     # Circuit breaker enhanced methods
     # These methods provide circuit breaker protection for the abstract methods
 
+    @deprecated(_CB_HINT)
     def incr_with_circuit_breaker(self, key: str, period: int) -> int:
         """
         Increment counter with circuit breaker protection.
@@ -461,6 +467,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         return self._call_with_circuit_breaker(self.incr, key, period)
 
+    @deprecated(_CB_HINT)
     def reset_with_circuit_breaker(self, key: str) -> None:
         """
         Reset counter with circuit breaker protection.
@@ -473,6 +480,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         return self._call_with_circuit_breaker(self.reset, key)
 
+    @deprecated(_CB_HINT)
     def get_count_with_circuit_breaker(self, key: str) -> int:
         """
         Get count with circuit breaker protection.
@@ -488,6 +496,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         return self._call_with_circuit_breaker(self.get_count, key)
 
+    @deprecated(_CB_HINT)
     def get_reset_time_with_circuit_breaker(self, key: str) -> Optional[int]:
         """
         Get reset time with circuit breaker protection.
@@ -503,6 +512,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         return self._call_with_circuit_breaker(self.get_reset_time, key)
 
+    @deprecated(_CB_HINT)
     def token_bucket_check_with_circuit_breaker(
         self,
         key: str,
@@ -536,10 +546,12 @@ class BaseBackend(ErrorHandlingMixin, ABC):
             tokens_requested,
         )
 
+    @deprecated(_HEALTH_HINT)
     def is_circuit_breaker_enabled(self) -> bool:
         """Check if circuit breaker is enabled for this backend."""
         return self._circuit_breaker is not None
 
+    @deprecated(_HEALTH_HINT)
     def get_backend_health_status(self) -> Dict[str, Any]:
         """
         Get comprehensive health status for this backend.
@@ -549,7 +561,7 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         status = {
             "backend_class": f"{self.__class__.__module__}.{self.__class__.__name__}",
-            "circuit_breaker_enabled": self.is_circuit_breaker_enabled(),
+            "circuit_breaker_enabled": self._circuit_breaker is not None,
             "circuit_breaker_available": CIRCUIT_BREAKER_AVAILABLE,
         }
 

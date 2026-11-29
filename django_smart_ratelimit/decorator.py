@@ -15,7 +15,11 @@ from asgiref.sync import iscoroutinefunction, sync_to_async
 
 from django.http import HttpResponse
 
-from .adaptive import AdaptiveRateLimiter, get_adaptive_limiter
+from ._deprecation import deprecated
+
+# No longer used here; still importable from this module for compatibility.
+from .adaptive import get_adaptive_limiter  # noqa: F401
+from .adaptive import AdaptiveRateLimiter
 from .algorithms import LeakyBucketAlgorithm, TokenBucketAlgorithm
 from .backends import get_async_backend, get_backend
 from .backends.utils import parse_rate, validate_rate_config
@@ -344,56 +348,6 @@ def _handle_rate_limit_exceeded(
         add_rate_limit_headers(response, limit, 0, reset_time)
         return response
     return None
-
-
-def _apply_adaptive_limit(
-    adaptive: Optional[Union[str, AdaptiveRateLimiter]], base_limit: int
-) -> int:
-    """
-    Apply adaptive rate limiting to get the effective limit.
-
-    Args:
-        adaptive: Name of registered AdaptiveRateLimiter, an instance, or None.
-        base_limit: The base limit from the rate string.
-
-    Returns:
-        The effective limit (adjusted by adaptive limiter if provided).
-    """
-    if adaptive is None:
-        return base_limit
-
-    limiter: Optional[AdaptiveRateLimiter] = None
-
-    if isinstance(adaptive, str):
-        # Look up registered limiter by name
-        limiter = get_adaptive_limiter(adaptive)
-        if limiter is None:
-            logger.warning(
-                f"Adaptive rate limiter '{adaptive}' not found. "
-                f"Using base limit {base_limit}."
-            )
-            return base_limit
-    elif isinstance(adaptive, AdaptiveRateLimiter):
-        limiter = adaptive
-    else:
-        logger.warning(
-            f"Invalid adaptive parameter type: {type(adaptive)}. "
-            f"Expected str or AdaptiveRateLimiter. Using base limit {base_limit}."
-        )
-        return base_limit
-
-    try:
-        effective_limit = limiter.get_effective_limit()
-        logger.debug(
-            f"Adaptive rate limit: base={base_limit}, "
-            f"effective={effective_limit}, load={limiter.get_current_load():.2f}"
-        )
-        return effective_limit
-    except Exception as e:
-        logger.warning(
-            f"Failed to get adaptive limit: {e}. Using base limit {base_limit}."
-        )
-        return base_limit
 
 
 def _apply_user_tiers(
@@ -1519,6 +1473,10 @@ def _handle_standard_rate_limiting(
     return response
 
 
+@deprecated(
+    "Stack one @rate_limit decorator per limit instead; ratelimit_batch sets no "
+    "rate-limit headers and ignores RATELIMIT_ENABLE and fail-open."
+)
 def ratelimit_batch(
     checks: list[dict[str, Any]],
     block: bool = True,

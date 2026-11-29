@@ -14,7 +14,9 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from ..exceptions import BackendError
-from ..messages import ERROR_BACKEND_UNAVAILABLE
+
+# No longer used here; still importable from this module for compatibility.
+from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
 from .base import BaseBackend
 
 # Track live MemoryBackend instances so their daemon cleanup threads can be
@@ -324,8 +326,9 @@ class MemoryBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, meta = self._handle_backend_error("incr", key, e)
-                return 0 if allowed else 9999
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("incr", key, e)
+                return 0
 
     def reset(self, key: str) -> None:
         """
@@ -359,9 +362,8 @@ class MemoryBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, meta = self._handle_backend_error("reset", key, e)
-                if not allowed:
-                    raise BackendError(ERROR_BACKEND_UNAVAILABLE) from e
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("reset", key, e)
 
     def get_count(self, key: str, period: int = 60) -> int:
         """
@@ -411,8 +413,9 @@ class MemoryBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, meta = self._handle_backend_error("get_count", key, e)
-                return 0 if allowed else 9999
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("get_count", key, e)
+                return 0
 
     def get_reset_time(self, key: str) -> Optional[int]:
         """

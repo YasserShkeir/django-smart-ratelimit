@@ -1,8 +1,9 @@
 """
 Enhanced Configuration Utilities.
 
-This module provides advanced configuration management for rate limiting,
-including dynamic configuration, validation, and standardized patterns.
+Deprecated: nothing in the library reads these configurations, and every name
+in this module will be removed in 5.0. Pass the rate, key and algorithm to
+``@rate_limit`` (or a callable ``rate``) instead.
 """
 
 import inspect
@@ -12,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 
+from ._deprecation import deprecated, suppressed, warn_deprecated
 from .auth_utils import is_authenticated_user
 from .backends.utils import parse_rate
 from .config import get_settings
@@ -19,7 +21,13 @@ from .key_functions import user_or_ip_key
 
 logger = logging.getLogger(__name__)
 
+_HINT = (
+    "Nothing in the library reads these configurations; pass rate/key/algorithm "
+    "to @rate_limit (or a callable rate) instead."
+)
 
+
+@deprecated(_HINT)
 class RateLimitConfigManager:
     """
     Advanced configuration manager for rate limiting.
@@ -204,6 +212,7 @@ class RateLimitConfigManager:
         self._config_cache.clear()
 
 
+@deprecated(_HINT)
 class DynamicRateLimitConfig:
     """
     Dynamic rate limiting configuration that can change based on request context.
@@ -273,6 +282,7 @@ class DynamicRateLimitConfig:
 
 
 # Predefined condition functions for common use cases
+@deprecated(_HINT)
 class RateLimitConditions:
     """Collection of predefined condition functions for dynamic rate limiting."""
 
@@ -385,11 +395,27 @@ class RateLimitConditions:
         return condition
 
 
-# Global configuration manager instance
-config_manager = RateLimitConfigManager()
+_config_manager: Optional[RateLimitConfigManager] = None
+
+
+def _get_config_manager() -> RateLimitConfigManager:
+    global _config_manager
+    if _config_manager is None:
+        with suppressed():
+            _config_manager = RateLimitConfigManager()
+    return _config_manager
+
+
+def __getattr__(name: str) -> Any:
+    """Serve the deprecated ``config_manager`` singleton lazily, with a warning."""
+    if name == "config_manager":
+        warn_deprecated(f"{__name__}.config_manager", _HINT)
+        return _get_config_manager()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Helper functions for easy configuration
+@deprecated(_HINT)
 def get_rate_limit_config(config_name: str, **overrides: Any) -> Dict[str, Any]:
     """
     Get a rate limiting configuration by name.
@@ -401,9 +427,10 @@ def get_rate_limit_config(config_name: str, **overrides: Any) -> Dict[str, Any]:
     Returns:
         Configuration dictionary
     """
-    return config_manager.get_config(config_name, **overrides)
+    return _get_config_manager().get_config(config_name, **overrides)
 
 
+@deprecated(_HINT)
 def register_rate_limit_config(name: str, config: Dict[str, Any]) -> None:
     """
     Register a new rate limiting configuration.
@@ -412,9 +439,10 @@ def register_rate_limit_config(name: str, config: Dict[str, Any]) -> None:
         name: Name of the configuration
         config: Configuration dictionary
     """
-    config_manager.register_config(name, config)
+    _get_config_manager().register_config(name, config)
 
 
+@deprecated(_HINT)
 def create_dynamic_config() -> DynamicRateLimitConfig:
     """
     Create a new dynamic rate limiting configuration.
@@ -422,10 +450,12 @@ def create_dynamic_config() -> DynamicRateLimitConfig:
     Returns:
         DynamicRateLimitConfig instance
     """
-    return DynamicRateLimitConfig()
+    with suppressed():
+        return DynamicRateLimitConfig()
 
 
 # Example usage patterns
+@deprecated(_HINT)
 def create_api_config_with_tiers() -> DynamicRateLimitConfig:
     """
     Create a dynamic configuration for API endpoints with user tiers.
@@ -433,7 +463,8 @@ def create_api_config_with_tiers() -> DynamicRateLimitConfig:
     Returns:
         Configured DynamicRateLimitConfig
     """
-    dynamic_config = DynamicRateLimitConfig()
+    with suppressed():
+        dynamic_config = DynamicRateLimitConfig()
 
     # Premium users get higher limits
     dynamic_config.add_rule(
@@ -448,14 +479,14 @@ def create_api_config_with_tiers() -> DynamicRateLimitConfig:
 
     # Staff users get even higher limits
     dynamic_config.add_rule(
-        condition=RateLimitConditions.is_staff,
+        condition=_quiet(RateLimitConditions.is_staff),
         config={"rate": "5000/h", "key": "user", "algorithm": "sliding_window"},
         priority=200,
     )
 
     # Default for authenticated users
     dynamic_config.add_rule(
-        condition=RateLimitConditions.is_authenticated,
+        condition=_quiet(RateLimitConditions.is_authenticated),
         config={"rate": "100/h", "key": "user", "algorithm": "sliding_window"},
         priority=50,
     )
@@ -466,3 +497,13 @@ def create_api_config_with_tiers() -> DynamicRateLimitConfig:
     )
 
     return dynamic_config
+
+
+def _quiet(condition: Callable[[HttpRequest], bool]) -> Callable[[HttpRequest], bool]:
+    """Call a deprecated RateLimitConditions method without its warning."""
+
+    def run(request: HttpRequest) -> bool:
+        with suppressed():
+            return condition(request)
+
+    return run

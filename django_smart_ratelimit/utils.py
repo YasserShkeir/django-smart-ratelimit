@@ -16,6 +16,8 @@ from typing import Any, Callable, Dict, Optional, Union
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 
+from ._deprecation import deprecated
+
 # Import from specialized modules
 from .backends.utils import normalize_key, parse_rate, validate_rate_config
 from .key_functions import (
@@ -411,6 +413,7 @@ def should_skip_static_media(request: HttpRequest) -> bool:
     return False
 
 
+@deprecated("Nothing in the library uses it; pass your own skip_if= to @rate_limit.")
 def should_skip_common_browser_requests(request: HttpRequest) -> bool:
     """
     Check if request is a common browser secondary request that should be skipped.

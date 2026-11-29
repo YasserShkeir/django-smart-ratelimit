@@ -16,6 +16,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
 
 from django.core.exceptions import ImproperlyConfigured
 
+from .._deprecation import deprecated, suppressed
+
+_UNUSED = "Nothing in the library uses it."
+
 logger = logging.getLogger(__name__)
 
 
@@ -88,6 +92,7 @@ def with_retry(
     return decorator
 
 
+@deprecated(_UNUSED)
 def test_backend_connection(backend_instance: Any) -> Tuple[bool, Optional[str]]:
     """
     Test if a backend connection is healthy.
@@ -122,6 +127,7 @@ def test_backend_connection(backend_instance: Any) -> Tuple[bool, Optional[str]]
         return False, str(e)
 
 
+@deprecated(_UNUSED)
 def get_backend_metrics(backend_instance: Any) -> Dict[str, Any]:
     """
     Get performance and health metrics from a backend.
@@ -141,7 +147,8 @@ def get_backend_metrics(backend_instance: Any) -> Dict[str, Any]:
     }
 
     start_time = time.time()
-    is_healthy, error = test_backend_connection(backend_instance)
+    with suppressed():
+        is_healthy, error = test_backend_connection(backend_instance)
     end_time = time.time()
 
     metrics.update(
@@ -419,6 +426,7 @@ def calculate_expiry(period: int, current_time: Optional[float] = None) -> float
     return current_time + period
 
 
+@deprecated(_UNUSED)
 def get_sliding_window_start(
     period: int, current_time: Optional[float] = None
 ) -> float:
@@ -654,6 +662,7 @@ def clean_expired_entries(data: Dict[str, Any], current_time: float) -> Dict[str
 # ============================================================================
 
 
+@deprecated(_UNUSED)
 def create_lua_script_hash(script: str) -> str:
     """
     Create a hash for a Lua script for caching.
@@ -667,6 +676,7 @@ def create_lua_script_hash(script: str) -> str:
     return hashlib.sha1(script.encode(), usedforsecurity=False).hexdigest()
 
 
+@deprecated(_UNUSED)
 def validate_lua_script_args(
     args: List[Any], expected_count: int, script_name: str = "script"
 ) -> None:
@@ -687,6 +697,7 @@ def validate_lua_script_args(
         )
 
 
+@deprecated(_UNUSED)
 def format_lua_args(args: List[Any]) -> List[str]:
     """
     Format arguments for Lua script execution.
@@ -801,6 +812,7 @@ def log_backend_operation(
     log_func(f"Backend operation: {log_data}")
 
 
+@deprecated(_UNUSED)
 def log_operation_result(
     operation: str,
     backend_type: str,
@@ -891,6 +903,7 @@ def create_operation_timer() -> OperationTimer:
 # ============================================================================
 
 
+@deprecated(_UNUSED)
 def cleanup_memory_data(
     data: Dict[str, Any], max_size: int, cleanup_strategy: str = "lru"
 ) -> Dict[str, Any]:
@@ -1112,6 +1125,7 @@ def format_lua_script(script: str) -> str:
 # ============================================================================
 
 
+@deprecated(_UNUSED)
 class BackendOperationMixin:
     """
     Mixin class providing common backend operation patterns.
@@ -1226,6 +1240,7 @@ class BackendOperationMixin:
         return base_metadata
 
 
+@deprecated(_UNUSED)
 class TokenBucketHelper:
     """
     Helper class for token bucket operations across different backends.

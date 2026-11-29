@@ -206,7 +206,6 @@ from .tiers import (
 )
 
 # Utilities
-from .utils import is_ratelimited  # noqa: F401
 from .utils import (
     add_rate_limit_headers,
     add_token_bucket_headers,
@@ -223,6 +222,7 @@ from .utils import (
     get_tenant_key,
     get_user_key,
     is_exempt_request,
+    is_ratelimited,
     load_function_from_string,
     parse_rate,
     should_skip_path,
@@ -266,6 +266,8 @@ LOG_LEVEL_ERROR = "ERROR"
 
 
 __all__ = [
+    # django-ratelimit compatible check
+    "is_ratelimited",
     # Core functionality
     "rate_limit",
     "ratelimit",  # Alias for rate_limit
@@ -320,9 +322,8 @@ __all__ = [
     "RedisBackend",
     "RedisClusterBackend",
     "MongoDBBackend",
-    # Circuit Breaker
+    # Circuit Breaker (CircuitBreakerError is listed with the exceptions above)
     "CircuitBreakerConfig",
-    "CircuitBreakerError",
     "CircuitBreakerState",
     "circuit_breaker",
     "circuit_breaker_registry",

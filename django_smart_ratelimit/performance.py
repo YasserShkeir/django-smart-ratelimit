@@ -1,8 +1,14 @@
 """
 Performance Optimization Utilities.
 
-This module provides performance optimization utilities for rate limiting,
-including caching strategies, batch operations, and performance monitoring.
+``MetricsCollector`` / ``get_metrics()`` (with ``RequestMetrics``) are the
+supported part of this module: the decorator records request counters there.
+
+Deprecated, to be removed in 5.0: ``RateLimitCache``, ``PerformanceMonitor``,
+``BatchRateLimitProcessor``, ``RateLimitOptimizer``, ``RateLimitMetrics``,
+``timed``, ``get_memory_usage`` and the module singletons ``rate_limit_cache``,
+``performance_monitor``, ``batch_processor`` and ``optimizer``. Nothing in the
+library uses them.
 """
 
 import functools
@@ -18,11 +24,13 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 from django.core.cache import cache
 from django.http import HttpRequest
 
+from ._deprecation import deprecated, suppressed, warn_deprecated
 from .key_functions import generate_key
 
 logger = logging.getLogger(__name__)
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 class RateLimitCache:
     """
     Intelligent caching system for rate limit operations.
@@ -118,6 +126,7 @@ class RateLimitCache:
         cache.delete_many(cache_keys)
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 class PerformanceMonitor:
     """
     Performance monitoring for rate limiting operations.
@@ -237,6 +246,7 @@ class PerformanceMonitor:
         }
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 class BatchRateLimitProcessor:
     """
     Batch processing utilities for rate limiting operations.
@@ -316,6 +326,7 @@ class BatchRateLimitProcessor:
         return [(allowed, metadata) for _, allowed, metadata in results]
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 class RateLimitOptimizer:
     """
     Optimization utilities for rate limiting performance.
@@ -502,13 +513,35 @@ class RateLimitOptimizer:
         return circuit_breaker
 
 
-# Global instances for easy access
-rate_limit_cache = RateLimitCache()
-performance_monitor = PerformanceMonitor()
-batch_processor = BatchRateLimitProcessor()
-optimizer = RateLimitOptimizer()
+# Deprecated module singletons, created on first access (with a warning)
+# rather than at import time.
+_SINGLETON_FACTORIES: Dict[str, Callable[[], Any]] = {
+    "rate_limit_cache": lambda: RateLimitCache(),
+    "performance_monitor": lambda: PerformanceMonitor(),
+    "batch_processor": lambda: BatchRateLimitProcessor(),
+    "optimizer": lambda: RateLimitOptimizer(),
+}
+_singletons: Dict[str, Any] = {}
+_singletons_lock = threading.Lock()
 
 
+def __getattr__(name: str) -> Any:
+    """Serve the deprecated singletons lazily, warning on each access."""
+    factory = _SINGLETON_FACTORIES.get(name)
+    if factory is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warn_deprecated(
+        f"{__name__}.{name}",
+        "Use get_metrics() (MetricsCollector) for request counters.",
+    )
+    with _singletons_lock:
+        if name not in _singletons:
+            with suppressed():  # one warning per access is enough
+                _singletons[name] = factory()
+        return _singletons[name]
+
+
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 def timed(func: Callable[..., Any]) -> Callable[..., Any]:
     """
     Decorator to time function execution and record metrics.
@@ -544,6 +577,7 @@ def timed(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 class RateLimitMetrics:
     """Metrics collection for rate limiting."""
 
@@ -582,6 +616,7 @@ class RateLimitMetrics:
         )
 
 
+@deprecated("Use get_metrics() (MetricsCollector) for request counters.")
 def get_memory_usage(obj: Any) -> int:
     """Estimate memory usage of an object."""
     return sys.getsizeof(obj)

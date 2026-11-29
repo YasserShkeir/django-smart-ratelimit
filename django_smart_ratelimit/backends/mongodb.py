@@ -11,8 +11,9 @@ from typing import Any, Dict, Optional
 
 from django.core.exceptions import ImproperlyConfigured
 
-from ..exceptions import BackendError
-from ..messages import ERROR_BACKEND_UNAVAILABLE
+# No longer used here; still importable from this module for compatibility.
+from ..exceptions import BackendError  # noqa: F401
+from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
 from .base import BaseBackend
 from .utils import get_current_datetime, get_current_timestamp, get_window_times
 
@@ -376,8 +377,9 @@ class MongoDBBackend(BaseBackend):
                 return self._incr_sliding_window(key, period)
         except Exception as e:
             logger.error(f"Error incrementing counter for key {key}: {e}")
-            allowed, meta = self._handle_backend_error("incr", key, e)
-            return 0 if allowed else 9999
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("incr", key, e)
+            return 0
 
     def get_count(self, key: str, period: int = 60) -> int:
         """
@@ -413,8 +415,9 @@ class MongoDBBackend(BaseBackend):
                 )
         except Exception as e:
             logger.error(f"Error getting count for key {key}: {e}")
-            allowed, meta = self._handle_backend_error("get_count", key, e)
-            return 0 if allowed else 9999
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("get_count", key, e)
+            return 0
 
     def get_reset_time(self, key: str) -> Optional[int]:
         """
@@ -485,9 +488,8 @@ class MongoDBBackend(BaseBackend):
             logger.debug(f"Reset rate limit for key: {key}")
         except Exception as e:
             logger.error(f"Error resetting key {key}: {e}")
-            allowed, meta = self._handle_backend_error("reset", key, e)
-            if not allowed:
-                raise BackendError(ERROR_BACKEND_UNAVAILABLE) from e
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("reset", key, e)
 
     def health_check(self) -> Dict[str, Any]:
         """
