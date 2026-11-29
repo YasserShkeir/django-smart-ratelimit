@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "django-smart-ratelimit"
-version = "4.12.2"
+version = "4.13.0"
 description = "A flexible and efficient rate limiting library for Django applications"
 readme = "README.md"
 requires-python = ">=3.9"
