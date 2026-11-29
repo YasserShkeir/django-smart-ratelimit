@@ -8,10 +8,15 @@ from django.http import HttpRequest, JsonResponse
 # django.http only re-exports it on newer Django (not 3.2).
 from django.http.response import HttpResponseBase
 
+from ._deprecation import deprecated
 from .config import get_settings
 from .performance import get_metrics
 
 
+@deprecated(
+    "It is not routed by the package's urls and has no staff check; "
+    "use the staff-only dashboard views instead."
+)
 def ratelimit_metrics_view(request: HttpRequest) -> JsonResponse:
     """
     Endpoint for rate limit metrics.

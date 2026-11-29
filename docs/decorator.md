@@ -159,7 +159,22 @@ path, so most async views can use `@rate_limit` directly — including
 `token_bucket` / `leaky_bucket`, which are honored on the async path as of
 v3.1.0. The standalone `@aratelimit` decorator applies window counting only.
 
-## @ratelimit_batch
+## @ratelimit_batch (deprecated)
+
+!!! warning "Deprecated"
+    `ratelimit_batch` is deprecated and will be removed in 5.0. It sets no
+    `X-RateLimit-*` headers and ignores `RATELIMIT_ENABLE` and fail-open. Stack
+    one `@rate_limit` per limit instead; each counts in its own bucket when
+    the keys differ:
+
+    ```python
+    from django_smart_ratelimit import rate_limit
+
+    @rate_limit(key="ip", rate="100/h")
+    @rate_limit(key="user", rate="10/m")
+    def view(request):
+        ...
+    ```
 
 Applies multiple rate limits to a single view. Imported from
 `django_smart_ratelimit.decorator`:

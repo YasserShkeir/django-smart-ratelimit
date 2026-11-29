@@ -24,7 +24,9 @@ from django.db.models import F
 from django.utils import timezone
 
 from ..exceptions import BackendError
-from ..messages import ERROR_BACKEND_UNAVAILABLE
+
+# No longer used here; still importable from this module for compatibility.
+from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
 from .base import BaseBackend
 from .utils import (
     create_operation_timer,
@@ -182,8 +184,9 @@ class DatabaseBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, _ = self._handle_backend_error("incr", key, e)
-                return 0 if allowed else 9999
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("incr", key, e)
+                return 0
 
     def _incr_fixed_window(self, key: str, period: int) -> int:
         """Increment counter using fixed window algorithm."""
@@ -316,9 +319,8 @@ class DatabaseBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, _ = self._handle_backend_error("reset", key, e)
-                if not allowed:
-                    raise BackendError(ERROR_BACKEND_UNAVAILABLE) from e
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("reset", key, e)
 
     def get_count(self, key: str, period: int = 60) -> int:
         """
@@ -354,8 +356,9 @@ class DatabaseBackend(BaseBackend):
                     timer.elapsed_ms,
                     "error",
                 )
-                allowed, _ = self._handle_backend_error("get_count", key, e)
-                return 0 if allowed else 9999
+                # Raises BackendError unless the backend fails open.
+                self._handle_backend_error("get_count", key, e)
+                return 0
 
     def _get_count_fixed_window(self, key: str, period: int) -> int:
         """Get count using fixed window algorithm."""

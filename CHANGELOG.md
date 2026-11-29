@@ -14,9 +14,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `dev` extra installs `pip-audit` instead of `safety` and no longer
   installs `types-redis` or `pytest-xdist`; it pulls in every runtime extra
   through `django-smart-ratelimit[all]`.
+- `is_ratelimited`, importable from the package root already, is now listed in
+  `__all__`; `CircuitBreakerError` is no longer listed twice.
 - The v2-to-v3 and v3-to-v4 upgrade notes moved from `MIGRATION.md` into the
   documentation as [Upgrading](docs/upgrading.md); `MIGRATION.md` now points
   there.
+
+### Deprecated
+
+These names are unused by the library itself. They keep working and will be
+removed in 5.0. Each now emits a `DeprecationWarning` when it is called,
+instantiated or (for module constants) read, never on import, so importing
+the package and its pytest plugin stays silent.
+
+- `django_smart_ratelimit.performance`: `RateLimitCache` (also exported from
+  the package root), `PerformanceMonitor`, `BatchRateLimitProcessor`,
+  `RateLimitOptimizer`, `RateLimitMetrics`, `timed`, `get_memory_usage` and
+  the `rate_limit_cache`, `performance_monitor`, `batch_processor` and
+  `optimizer` singletons (now created on first use). `MetricsCollector`,
+  `RequestMetrics` and `get_metrics()` stay.
+- `django_smart_ratelimit.logging`: the structured event layer
+  (`RateLimitLogEvent`, `log_rate_limit_check`, `log_backend_event`,
+  `log_circuit_breaker_event`, `log_adaptive_event`, `set_request_context`,
+  `get_request_context`, `clear_request_context`,
+  `StructuredLoggingMiddleware`) and with it the `RATELIMIT_LOGGING` setting.
+  `JSONFormatter` stays.
+- `django_smart_ratelimit.configuration`: every name (`RateLimitConfigManager`,
+  also exported from the package root, `DynamicRateLimitConfig`,
+  `RateLimitConditions`, `get_rate_limit_config`,
+  `register_rate_limit_config`, `create_dynamic_config`,
+  `create_api_config_with_tiers`, `config_manager`).
+- `django_smart_ratelimit.plugins`: `discover_plugins` and `get_all_backends`.
+  Nothing called them, so entry-point backends were never loaded; set
+  `RATELIMIT_BACKEND` to the dotted path instead.
+- `django_smart_ratelimit.auth_utils` (all also exported from the package
+  root): `get_user_info`, `get_client_info`, `has_permission`,
+  `is_staff_user`, `is_superuser`, `get_user_role`.
+- `django_smart_ratelimit.backends.utils`: `test_backend_connection`,
+  `get_backend_metrics`, `get_sliding_window_start`, `create_lua_script_hash`,
+  `validate_lua_script_args`, `format_lua_args`, `log_operation_result`,
+  `cleanup_memory_data`, `BackendOperationMixin`, `TokenBucketHelper`.
+- `BackendHealthChecker` (`backends.multi`, also exported from the package
+  root). `MultiBackend` still runs its health checks, without a warning.
+- `BaseBackend` methods `incr_with_circuit_breaker`,
+  `reset_with_circuit_breaker`, `get_count_with_circuit_breaker`,
+  `get_reset_time_with_circuit_breaker`,
+  `token_bucket_check_with_circuit_breaker`, `is_circuit_breaker_enabled`
+  and `get_backend_health_status`.
+- `ratelimit_batch`: stack one `@rate_limit` per limit instead.
+- `utils.should_skip_common_browser_requests` and
+  `views.ratelimit_metrics_view` (not routed by the package's URLs, no staff
+  check).
+- The model helpers `RateLimitEntry.count_in_window`,
+  `RateLimitTokenBucket.calculate_current_tokens` / `consume` /
+  `time_until_tokens` and `RateLimitLeakyBucket.calculate_current_level` /
+  `add_request` / `time_until_space`. The database backend uses its own
+  atomic queries.
+- The `messages` constants `ERROR_CONFIGURATION_INVALID`,
+  `ERROR_KEY_GENERATION_FAILED`, `LOG_BACKEND_ERROR`, `LOG_CIRCUIT_OPEN` and
+  `LOG_FAILOVER`.
 
 ### Fixed
 
@@ -47,7 +103,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `redis-py` 4.2 or later.
   - The README's DRF and Observability links pointed at the installation page.
 - The 4.6.0 entry below had lost its heading and read as part of 4.7.0.
-
 
 ## [4.12.2] - 2026-11-28
 

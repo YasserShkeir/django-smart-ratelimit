@@ -10,6 +10,10 @@ from typing import Any, Dict, Optional
 
 from django.http import HttpRequest
 
+from ._deprecation import deprecated
+
+_HINT = "The library does not use it; read request.user directly."
+
 
 def is_authenticated_user(request: HttpRequest) -> bool:
     """
@@ -24,7 +28,7 @@ def is_authenticated_user(request: HttpRequest) -> bool:
     return hasattr(request, "user") and request.user.is_authenticated
 
 
-def get_user_info(request: HttpRequest) -> Optional[Dict[str, Any]]:
+def _get_user_info(request: HttpRequest) -> Optional[Dict[str, Any]]:
     """
     Extract user information safely.
 
@@ -45,6 +49,7 @@ def get_user_info(request: HttpRequest) -> Optional[Dict[str, Any]]:
     return None
 
 
+@deprecated(_HINT)
 def get_client_info(request: HttpRequest) -> Dict[str, Any]:
     """
     Extract client information from request.
@@ -67,13 +72,14 @@ def get_client_info(request: HttpRequest) -> Dict[str, Any]:
     }
 
     # Add user info if authenticated
-    user_info = get_user_info(request)
+    user_info = _get_user_info(request)
     if user_info:
         client_info["user"] = user_info
 
     return client_info
 
 
+@deprecated(_HINT)
 def has_permission(request: HttpRequest, permission: str) -> bool:
     """
     Check if user has a specific permission.
@@ -91,6 +97,7 @@ def has_permission(request: HttpRequest, permission: str) -> bool:
     return getattr(request.user, "has_perm", lambda x: False)(permission)
 
 
+@deprecated(_HINT)
 def is_staff_user(request: HttpRequest) -> bool:
     """
     Check if user is staff.
@@ -104,6 +111,7 @@ def is_staff_user(request: HttpRequest) -> bool:
     return is_authenticated_user(request) and getattr(request.user, "is_staff", False)
 
 
+@deprecated(_HINT)
 def is_superuser(request: HttpRequest) -> bool:
     """
     Check if user is superuser.
@@ -119,6 +127,7 @@ def is_superuser(request: HttpRequest) -> bool:
     )
 
 
+@deprecated(_HINT)
 def get_user_role(request: HttpRequest) -> str:
     """
     Get user role as string.
@@ -312,3 +321,6 @@ def extract_jwt_claim(request: HttpRequest, claim: str) -> Optional[Any]:
 
     except (ImportError, Exception):
         return None
+
+
+get_user_info = deprecated(_HINT, name=f"{__name__}.get_user_info")(_get_user_info)

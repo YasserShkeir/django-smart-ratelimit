@@ -1,6 +1,12 @@
 """
 Structured JSON Logging for Django Smart Ratelimit.
 
+``JSONFormatter`` is the supported part of this module. The structured event
+layer (``RateLimitLogEvent``, the ``log_*`` helpers, the request-context
+functions, ``StructuredLoggingMiddleware`` and the ``RATELIMIT_LOGGING``
+setting) is deprecated and will be removed in 5.0: the library never emits
+these events.
+
 This module provides structured JSON logging support for rate limiting events,
 designed for integration with ELK stacks, Datadog, Splunk, and other log
 aggregation systems.
@@ -55,7 +61,14 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, Optional
 
+from ._deprecation import deprecated
+
 logger = logging.getLogger(__name__)
+
+_HINT = (
+    "Nothing in the library emits these events; use JSONFormatter in Django's "
+    "LOGGING to format the library's own log records as JSON."
+)
 
 # Thread-local storage for request context
 _request_context = threading.local()
@@ -100,7 +113,7 @@ def _is_json_logging_enabled() -> bool:
 # ============================================================================
 
 
-def set_request_context(
+def _set_request_context(
     request_id: Optional[str] = None,
     ip: Optional[str] = None,
     path: Optional[str] = None,
@@ -133,7 +146,7 @@ def set_request_context(
     }
 
 
-def get_request_context() -> Dict[str, Any]:
+def _get_request_context() -> Dict[str, Any]:
     """
     Get the current thread's request context.
 
@@ -143,7 +156,7 @@ def get_request_context() -> Dict[str, Any]:
     return getattr(_request_context, "data", {})
 
 
-def clear_request_context() -> None:
+def _clear_request_context() -> None:
     """Clear the current thread's request context."""
     _request_context.data = {}
 
@@ -153,7 +166,7 @@ def clear_request_context() -> None:
 # ============================================================================
 
 
-class RateLimitLogEvent:
+class _RateLimitLogEvent:
     """
     Builder for structured rate limit log events.
 
@@ -162,7 +175,7 @@ class RateLimitLogEvent:
 
     Example::
 
-        event = RateLimitLogEvent(
+        event = _RateLimitLogEvent(
             event="rate_limit_check",
             key="user:42",
             backend="redis",
@@ -208,7 +221,7 @@ class RateLimitLogEvent:
         limit: Optional[int] = None,
         window: Optional[int] = None,
         reset: Optional[float] = None,
-    ) -> "RateLimitLogEvent":
+    ) -> "_RateLimitLogEvent":
         """
         Set rate limit result fields.
 
@@ -234,7 +247,7 @@ class RateLimitLogEvent:
             self._data["reset"] = reset
         return self
 
-    def set_duration(self, duration_seconds: float) -> "RateLimitLogEvent":
+    def set_duration(self, duration_seconds: float) -> "_RateLimitLogEvent":
         """
         Set operation duration.
 
@@ -249,7 +262,7 @@ class RateLimitLogEvent:
 
     def set_error(
         self, error: str, exc_type: Optional[str] = None
-    ) -> "RateLimitLogEvent":
+    ) -> "_RateLimitLogEvent":
         """
         Set error information.
 
@@ -265,7 +278,7 @@ class RateLimitLogEvent:
             self._data["exc_type"] = exc_type
         return self
 
-    def add_fields(self, **fields: Any) -> "RateLimitLogEvent":
+    def add_fields(self, **fields: Any) -> "_RateLimitLogEvent":
         """
         Add arbitrary fields to the event.
 
@@ -300,7 +313,7 @@ class RateLimitLogEvent:
         result["logger"] = settings.get("LOGGER_NAME", "django_smart_ratelimit")
 
         # Add request context
-        ctx = get_request_context()
+        ctx = _get_request_context()
         if ctx:
             request_fields = {k: v for k, v in ctx.items() if v is not None}
             if request_fields:
@@ -462,6 +475,7 @@ class JSONFormatter(logging.Formatter):
 # ============================================================================
 
 
+@deprecated(_HINT)
 def log_rate_limit_check(
     key: str,
     backend: str,
@@ -498,7 +512,7 @@ def log_rate_limit_check(
     log_name = settings.get("LOGGER_NAME", "django_smart_ratelimit")
     log = logging.getLogger(log_name)
 
-    event = RateLimitLogEvent(
+    event = _RateLimitLogEvent(
         event="rate_limit_check",
         key=key,
         backend=backend,
@@ -524,6 +538,7 @@ def log_rate_limit_check(
     )
 
 
+@deprecated(_HINT)
 def log_backend_event(
     event_type: str,
     backend: str,
@@ -554,7 +569,7 @@ def log_backend_event(
     log_name = settings.get("LOGGER_NAME", "django_smart_ratelimit")
     log = logging.getLogger(log_name)
 
-    event = RateLimitLogEvent(
+    event = _RateLimitLogEvent(
         event=event_type,
         backend=backend,
         key=key,
@@ -576,6 +591,7 @@ def log_backend_event(
     log.log(level, msg, extra={"structured": event.as_dict()})
 
 
+@deprecated(_HINT)
 def log_circuit_breaker_event(
     backend: str,
     previous_state: str,
@@ -602,7 +618,7 @@ def log_circuit_breaker_event(
     log_name = settings.get("LOGGER_NAME", "django_smart_ratelimit")
     log = logging.getLogger(log_name)
 
-    event = RateLimitLogEvent(
+    event = _RateLimitLogEvent(
         event="circuit_breaker_state_change",
         backend=backend,
         previous_state=previous_state,
@@ -623,6 +639,7 @@ def log_circuit_breaker_event(
     )
 
 
+@deprecated(_HINT)
 def log_adaptive_event(
     key: str,
     original_limit: int,
@@ -649,7 +666,7 @@ def log_adaptive_event(
     log_name = settings.get("LOGGER_NAME", "django_smart_ratelimit")
     log = logging.getLogger(log_name)
 
-    event = RateLimitLogEvent(
+    event = _RateLimitLogEvent(
         event="adaptive_adjustment",
         key=key,
         original_limit=original_limit,
@@ -673,6 +690,7 @@ def log_adaptive_event(
 # ============================================================================
 
 
+@deprecated(_HINT)
 class StructuredLoggingMiddleware:
     """
     Django middleware that injects request context for structured logging.
@@ -737,7 +755,7 @@ class StructuredLoggingMiddleware:
                 pass
 
         # Set thread-local context
-        set_request_context(
+        _set_request_context(
             request_id=request_id,
             ip=ip,
             path=request.path,
@@ -752,4 +770,22 @@ class StructuredLoggingMiddleware:
             response = self.get_response(request)
             return response
         finally:
-            clear_request_context()
+            _clear_request_context()
+
+
+# Deprecated public names for the event layer. The library itself uses the
+# private originals, so a deprecated middleware does not warn per request.
+set_request_context = deprecated(_HINT, name=f"{__name__}.set_request_context")(
+    _set_request_context
+)
+get_request_context = deprecated(_HINT, name=f"{__name__}.get_request_context")(
+    _get_request_context
+)
+clear_request_context = deprecated(_HINT, name=f"{__name__}.clear_request_context")(
+    _clear_request_context
+)
+
+
+@deprecated(_HINT, name=f"{__name__}.RateLimitLogEvent")
+class RateLimitLogEvent(_RateLimitLogEvent):
+    """Deprecated: see the module docstring."""

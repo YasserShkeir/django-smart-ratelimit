@@ -551,8 +551,9 @@ class RedisBackend(BaseBackend):
             # Use standardized error handling (Fail Open/Closed logic)
             # If fail_open is True, returns 0 (allowed).
             # If fail_open is False, raises BackendError.
-            allowed, meta = self._handle_backend_error("incr", key, e)
-            return 0 if allowed else 9999
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("incr", key, e)
+            return 0
 
     def _incr_unsafe(self, key: str, period: int, start_time: float) -> int:
         """
@@ -628,9 +629,8 @@ class RedisBackend(BaseBackend):
                 duration=get_current_timestamp() - start_time,
                 level="error",
             )
-            allowed, meta = self._handle_backend_error("reset", key, e)
-            if not allowed:
-                raise BackendError(ERROR_BACKEND_UNAVAILABLE) from e
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("reset", key, e)
 
     def get_count(self, key: str, period: int = 60) -> int:
         """
@@ -664,8 +664,9 @@ class RedisBackend(BaseBackend):
                 f"Failed to get count for key {key}: {e}",
                 level="error",
             )
-            allowed, meta = self._handle_backend_error("get_count", key, e)
-            return 0 if allowed else 9999
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("get_count", key, e)
+            return 0
 
     def get_reset_time(self, key: str) -> Optional[int]:
         """Get the timestamp when the key will reset."""
