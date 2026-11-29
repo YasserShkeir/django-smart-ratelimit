@@ -27,7 +27,7 @@ import hashlib
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .base import BaseBackend
+from .base import BaseBackend, HitResult
 from .utils import (
     get_current_timestamp,
     get_time_bucket_key_suffix,
@@ -195,6 +195,30 @@ class MemcachedBackend(BaseBackend):
             self._handle_backend_error("incr", key, e)
             return 0
 
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit).
+
+        Increments, then takes the cost back off when over the limit, so a
+        rejected request is not counted (issue #99).
+        """
+        if self._incr_overridden(MemcachedBackend):
+            return super().hit(key, period, limit, cost)
+        mkey = self._window_key(key, period)
+        try:
+            count = 0
+            for _ in range(max(1, cost)):
+                count = self.incr(key, period)
+            if count > limit:
+                self._client.decr(mkey, max(1, cost))
+        except Exception as e:
+            log_backend_operation(
+                "hit", f"memcached backend hit failed for key {key}: {e}", level="error"
+            )
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("hit", key, e)
+            return HitResult(True, 0, limit)
+        return HitResult(count <= limit, count, max(0, limit - count))
+
     def get_count(self, key: str, period: int = 60) -> int:
         """Return the current counter for ``key`` (0 if absent)."""
         mkey = self._window_key(key, period)
@@ -261,14 +285,14 @@ class MemcachedBackend(BaseBackend):
             key = check["key"]
             limit = int(check["limit"])
             period = int(check.get("period", 60))
-            count = self.incr(key, period)
+            result = self.hit(key, period, limit)
             results.append(
                 (
-                    count <= limit,
+                    result.allowed,
                     {
-                        "count": count,
+                        "count": result.count,
                         "limit": limit,
-                        "remaining": max(0, limit - count),
+                        "remaining": result.remaining,
                     },
                 )
             )

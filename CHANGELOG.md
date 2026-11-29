@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BaseBackend.hit(key, period, limit, cost=1)` and `ahit()`: record a request
+  only when it fits under the limit, returning a `HitResult` (`allowed`,
+  `count`, `remaining`). All built-in backends implement it; see "Writing a
+  backend" in the backends docs.
 - `ratelimit_cleanup --events-days N` also deletes logged `RateLimitEvent`
   rows older than N days. Without it, events are kept as before.
 - A deployment check, `django_smart_ratelimit.W001`, warns under
@@ -23,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Weighted DRF throttles (`cost > 1`) admit a request only when its whole cost
+  fits under the limit, like `@rate_limit`. They used to admit it whenever the
+  count before it was under the limit, overshooting by up to `cost - 1`.
+- `is_ratelimited(..., increment=False)` returns True once the count reaches
+  the limit (the next request would be rejected). Rejected requests are no
+  longer counted, so a blocked client now sits at exactly the limit.
+- A backend that implements `incr()` but not `hit()` keeps its old behaviour
+  (every request is recorded). The `django_smart_ratelimit` logger warns once
+  per such class. `incr()` itself is unchanged.
 - The source distribution no longer includes the demo project under
   `tests/test_project` and now includes `CHANGELOG.md`.
 - The `dev` extra installs `pip-audit` instead of `safety` and no longer
@@ -90,6 +103,20 @@ the package and its pytest plugin stays silent.
 
 ### Fixed
 
+- **Rejected requests no longer count toward the window** (#99). Every
+  backend recorded a rejected request too, so on a sliding window a client
+  that kept retrying while blocked was never let back in, and every rejected
+  request added an entry to the store. The decorator, middleware, DRF
+  throttles, GraphQL middleware, `is_ratelimited` and the backends'
+  `check_rate_limit` / `check_batch` now use `hit()`, which records a request
+  only if it fits. A client retrying while blocked is let back in when the
+  window clears, as documented: at `1/m`, requests at 0, 15, 65, 100 and 130 s
+  now get 200, 429, 200, 429, 200 (they got 200 followed by 429s). Stored
+  counts and `X-RateLimit-Remaining` now count admitted requests only. On the
+  built-in backends `cost` is recorded in one step. On Redis the scripts now
+  receive the real limit (they were given 999999) and use unique members, so
+  two hits at the same instant no longer collide. Thanks to @sronveaux for
+  the report and the suggested fix.
 - **The multi backend raised `RuntimeError` after one transient error per
   child.** Every child was then marked unhealthy and skipped, so each call
   failed until the next health check. It now still tries the children when all

@@ -14,6 +14,7 @@ from django.http import HttpRequest, HttpResponse
 from django.utils.decorators import sync_and_async_middleware
 
 from .backends import get_backend
+from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate
 from .decorator import get_exception_handler
 from .exceptions import BackendError, RateLimitException
@@ -287,7 +288,8 @@ class RateLimitMiddleware:
         # Check rate limit
         check_started = time.perf_counter()
         try:
-            current_count = self.backend.incr(key, period)
+            # Only a request that fits under the limit is recorded (#99).
+            current_count = backend_hit(self.backend, key, period, limit).count
         except BackendError as e:
             # Handle backend errors based on configuration
             handler = get_exception_handler()
@@ -436,7 +438,8 @@ class RateLimitMiddleware:
         # Check rate limit
         check_started = time.perf_counter()
         try:
-            current_count = await self.backend.aincr(key, period)
+            hit = await abackend_hit(self.backend, key, period, limit)
+            current_count = hit.count
         except BackendError as e:
             # Handle backend errors based on configuration
             handler = get_exception_handler()

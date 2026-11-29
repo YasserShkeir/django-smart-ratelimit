@@ -48,21 +48,14 @@ def _request_from_context(context: Any) -> Any:
 
 
 def _check_rate(request: Any, key_value: str, rate: str, cost: int = 1) -> bool:
-    """Increment the limiter for ``key_value`` by ``cost``; True if still allowed."""
+    """Record ``cost`` for ``key_value`` if it fits under the rate; True if so."""
     from .backends import get_backend
+    from .backends.base import backend_hit
     from .backends.utils import parse_rate
 
     limit, period = parse_rate(rate)
-    backend = get_backend()
     key = f"graphql:{key_value}"
-    count = 0
-    for _ in range(max(1, cost)):
-        try:
-            count = backend.incr(key, period, cost)  # type: ignore[call-arg]
-            break
-        except TypeError:
-            count = backend.incr(key, period)
-    return count <= limit
+    return backend_hit(get_backend(), key, period, limit, max(1, cost)).allowed
 
 
 def _client_key(request: Any) -> str:

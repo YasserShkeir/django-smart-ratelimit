@@ -244,7 +244,8 @@ def test_multi_backend_serves_through_healthy_primary():
 
             # The write landed on the real redis primary, not the memory fallback.
             _, redis_backend = backend.backends[0]
-            assert redis_backend.get_count(key, 60) == 4
+            # The rejected fourth check is not recorded (#99).
+            assert redis_backend.get_count(key, 60) == 3
         finally:
             clear_backend_cache()
             _redis.Redis(**REDIS_CFG).flushdb()
@@ -290,7 +291,8 @@ def test_multi_backend_fails_over_to_memory_when_primary_is_dead():
 
             # State materialized on the surviving memory fallback.
             _, mem_backend = backend.backends[-1]
-            assert mem_backend.get_count(key, 60) == 3
+            # The rejected third check is not recorded (#99).
+            assert mem_backend.get_count(key, 60) == 2
         finally:
             clear_backend_cache()
 
@@ -322,7 +324,8 @@ def test_multi_backend_memory_pair_round_trip():
             assert decisions == [True, True, True, False]
 
             _, primary = backend.backends[0]
-            assert primary.get_count(key, 60) == 4
+            # The rejected fourth check is not recorded (#99).
+            assert primary.get_count(key, 60) == 3
         finally:
             clear_backend_cache()
 

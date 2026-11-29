@@ -156,9 +156,9 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
 
         # Verify request was found and processed
         self.assertEqual(response.status_code, 200)
-        mock_backend.increment.assert_called_once()
+        mock_backend.incr.assert_called_once()
         # Verify IP key was generated correctly
-        args, _ = mock_backend.increment.call_args
+        args, _ = mock_backend.incr.call_args
         self.assertIn("ip:192.168.1.1", args[0])
 
     # =========================================================================
@@ -192,7 +192,7 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
 
         # Should continue with rate limiting despite skip_if failure
         self.assertEqual(response.status_code, 200)
-        mock_backend.increment.assert_called_once()
+        mock_backend.incr.assert_called_once()
 
     # =========================================================================
     # ALGORITHM SELECTION TESTS

@@ -30,7 +30,7 @@ from ..exceptions import BackendError
 
 # No longer used here; still importable from this module for compatibility.
 from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
-from .base import BaseBackend
+from .base import BaseBackend, HitResult
 from .utils import (
     create_operation_timer,
     format_token_bucket_metadata,
@@ -191,8 +191,40 @@ class DatabaseBackend(BaseBackend):
                 self._handle_backend_error("incr", key, e)
                 return 0
 
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit)."""
+        if self._incr_overridden(DatabaseBackend):
+            return super().hit(key, period, limit, cost)
+        try:
+            normalized_key = self._normalize_key(key)
+            if self._algorithm == "sliding_window":
+                allowed, count = self._hit_sliding_window(
+                    normalized_key, period, limit, cost
+                )
+            else:
+                allowed, count = self._hit_fixed_window(
+                    normalized_key, period, limit, cost
+                )
+        except DBError as e:
+            log_backend_operation(
+                "hit", f"database backend hit failed for key {key}: {e}", level="error"
+            )
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("hit", key, e)
+            return HitResult(True, 0, limit)
+        return HitResult(allowed, count, max(0, limit - count))
+
     def _incr_fixed_window(self, key: str, period: int) -> int:
         """Increment counter using fixed window algorithm."""
+        return self._hit_fixed_window(key, period, None, 1)[1]
+
+    def _hit_fixed_window(
+        self, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """Add ``cost`` to the window's counter unless it would pass ``limit``.
+
+        Returns ``(recorded, count)``; ``limit=None`` always records.
+        """
         from ..models import RateLimitCounter
 
         now = timezone.now()
@@ -211,21 +243,39 @@ class DatabaseBackend(BaseBackend):
                 key=key,
                 window_start=window_start,
                 defaults={
-                    "count": 1,
+                    "count": cost,
                     "window_end": window_end,
                 },
             )
+            previous = 0 if created else counter.count
+            if limit is not None and previous + cost > limit:
+                # A rejected request is not counted (issue #99).
+                if created:
+                    counter.count = 0
+                    counter.save(update_fields=["count", "updated_at"])
+                return False, previous + cost
 
             if not created:
                 # Increment existing counter atomically
-                counter.count = cast(int, F("count") + 1)
+                counter.count = cast(int, F("count") + cost)
                 counter.save(update_fields=["count", "updated_at"])
                 counter.refresh_from_db()
 
-            return counter.count
+            return True, counter.count
 
     def _incr_sliding_window(self, key: str, period: int) -> int:
-        """Increment counter using sliding window algorithm.
+        """Increment counter using sliding window algorithm."""
+        return self._hit_sliding_window(key, period, None, 1)[1]
+
+    def _hit_sliding_window(
+        self, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """Add ``cost`` entries to the window unless that would pass ``limit``.
+
+        Returns ``(recorded, count)``; ``limit=None`` always records. The
+        entries are inserted first and removed again when over the limit:
+        inserting first takes SQLite's write lock at once, so concurrent
+        requests serialise there as well.
 
         Serializes concurrent increments for the SAME key so the create-then-count
         sequence is atomic. Without a lock, under READ COMMITTED (the PostgreSQL
@@ -243,16 +293,24 @@ class DatabaseBackend(BaseBackend):
         window_start = now - timedelta(seconds=period)
         expires_at = now + timedelta(seconds=period)
 
-        def _create_and_count() -> int:
-            RateLimitEntry.objects.create(
-                key=key,
-                timestamp=now,
-                expires_at=expires_at,
-            )
-            return RateLimitEntry.objects.filter(
+        def _create_and_count() -> Tuple[bool, int]:
+            ids = [
+                RateLimitEntry.objects.create(
+                    key=key,
+                    timestamp=now,
+                    expires_at=expires_at,
+                ).pk
+                for _ in range(cost)
+            ]
+            count = RateLimitEntry.objects.filter(
                 key=key,
                 timestamp__gte=window_start,
             ).count()
+            if limit is not None and count > limit:
+                # A rejected request is not stored (issue #99).
+                RateLimitEntry.objects.filter(pk__in=ids).delete()
+                return False, count
+            return True, count
 
         vendor = connection.vendor
 
@@ -890,13 +948,11 @@ class DatabaseBackend(BaseBackend):
             Tuple (allowed, Check metadata)
         """
         try:
-            count = self.incr(key, period)
-            allowed = count <= limit
-            remaining = max(0, limit - count)
+            result = self.hit(key, period, limit)
 
-            return allowed, {
-                "count": count,
-                "remaining": remaining,
+            return result.allowed, {
+                "count": result.count,
+                "remaining": result.remaining,
                 "limit": limit,
                 "period": period,
             }

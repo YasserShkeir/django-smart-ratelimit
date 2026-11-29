@@ -682,8 +682,11 @@ def is_ratelimited(
 
     # 4. Check status
     if increment:
-        count = limiter.incr(generated_key, period)
-    else:
-        count = limiter.get_count(generated_key, period)
+        # Records the request only when it fits under the limit (#99).
+        from .backends.base import backend_hit
 
-    return count > limit
+        return not backend_hit(limiter, generated_key, period, limit).allowed
+
+    # Would the next request be rejected? Rejected requests are not counted
+    # (#99), so a client that is blocked sits at exactly ``limit``.
+    return limiter.get_count(generated_key, period) >= limit

@@ -17,7 +17,7 @@ from ..exceptions import BackendError
 
 # No longer used here; still importable from this module for compatibility.
 from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
-from .base import BaseBackend
+from .base import BaseBackend, HitResult
 
 # Track live MemoryBackend instances so their daemon cleanup threads can be
 # stopped at interpreter exit (a leaked daemon thread writing to stderr during
@@ -267,6 +267,24 @@ class MemoryBackend(BaseBackend):
         Returns:
             Current count after increment
         """
+        return self._record("incr", key, period, None, 1)[1]
+
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit)."""
+        if self._incr_overridden(MemoryBackend):
+            return super().hit(key, period, limit, cost)
+        allowed, count = self._record("hit", key, period, limit, cost)
+        return HitResult(allowed, count, max(0, limit - count))
+
+    def _record(
+        self, op: str, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """Add ``cost`` requests to the window, unless that would exceed ``limit``.
+
+        Returns ``(recorded, count)``; ``limit=None`` always records. When not
+        recorded, ``count`` is the requests already in the window plus
+        ``cost``.
+        """
         with create_operation_timer() as timer:
             try:
                 # Normalize the key
@@ -286,26 +304,23 @@ class MemoryBackend(BaseBackend):
                     if self._algorithm == "sliding_window":
                         # Use utility function for sliding window calculation
                         requests = filter_sliding_window_requests(requests, period, now)
+                    elif is_expired(expiry_time):
+                        # Fixed window: start a new one
+                        requests = []
+                        expiry_time = generate_expiry_timestamp(period)
 
-                        # Add current request
-                        requests.append((now, unique_id))
-
-                        # Update expiry time for sliding window
-                        expiry_time = calculate_expiry(period, now)
-
-                        self._data[normalized_key] = (expiry_time, requests)
+                    recorded = limit is None or len(requests) + cost <= limit
+                    if recorded:
+                        requests.extend([(now, unique_id)] * cost)
+                        if self._algorithm == "sliding_window":
+                            # Update expiry time for sliding window
+                            expiry_time = calculate_expiry(period, now)
                         result = len(requests)
                     else:
-                        # Fixed window: reset if expired
-                        if is_expired(expiry_time):
-                            requests = [(now, unique_id)]
-                            expiry_time = generate_expiry_timestamp(period)
-                            result = 1
-                        else:
-                            requests.append((now, unique_id))
-                            result = len(requests)
+                        # A rejected request is not stored (issue #99).
+                        result = len(requests) + cost
 
-                        self._data[normalized_key] = (expiry_time, requests)
+                    self._data[normalized_key] = (expiry_time, requests)
 
                     # Update partition for optimized cleanup
                     self._update_partition(normalized_key, expiry_time)
@@ -313,22 +328,22 @@ class MemoryBackend(BaseBackend):
                     self._cleanup_if_needed()
 
                 log_backend_operation(
-                    "incr",
-                    f"memory backend increment for key {key}",
+                    op,
+                    f"memory backend {op} for key {key}",
                     timer.elapsed_ms,
                 )
-                return result
+                return recorded, result
 
             except Exception as e:
                 log_backend_operation(
-                    "incr",
-                    f"memory backend increment failed for key {key}: {str(e)}",
+                    op,
+                    f"memory backend {op} failed for key {key}: {str(e)}",
                     timer.elapsed_ms,
                     "error",
                 )
                 # Raises BackendError unless the backend fails open.
-                self._handle_backend_error("incr", key, e)
-                return 0
+                self._handle_backend_error(op, key, e)
+                return True, 0
 
     def reset(self, key: str) -> None:
         """
