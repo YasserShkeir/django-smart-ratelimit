@@ -625,3 +625,98 @@ def test_decorator_attaches_request_ratelimit_context(algorithm, config):
         assert ctx is not None
         assert ctx.allowed is True
         assert ctx.backend_name == "MemoryBackend"
+
+
+# ---------------------------------------------------------------------------
+# The view runs once, even when it raises under a bucket algorithm.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("algorithm", ["token_bucket", "leaky_bucket"])
+def test_view_that_raises_runs_once_and_the_error_propagates(real_backend, algorithm):
+    """An exception from the view is the view's, not a limiter failure.
+
+    The bucket handlers used to catch it as an "algorithm failure" and fall
+    back to window counting, which ran the view a second time (two charges
+    for one POST).
+    """
+    calls = []
+
+    @rate_limit(key="ip", rate="10/m", algorithm=algorithm)
+    def charge_card(_request):
+        calls.append(1)
+        raise ValueError("payment provider timeout")
+
+    with pytest.raises(ValueError, match="payment provider timeout"):
+        charge_card(make_request(ip="203.0.113.150", method="post"))
+    assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Settings are read per request, not frozen when the view is decorated.
+# ---------------------------------------------------------------------------
+
+
+def test_ratelimit_enable_override_reaches_views_decorated_earlier(real_backend):
+    """override_settings(RATELIMIT_ENABLE=False), and the public
+    disable_ratelimit fixture that sets it, apply to views decorated at import.
+    """
+    from django.test import override_settings
+
+    @rate_limit(key="ip", rate="1/m")
+    def view(_request):
+        return HttpResponse("ok")
+
+    ip = "203.0.113.151"
+    assert exhaust(view, 1, ip=ip) == [200]
+    with override_settings(RATELIMIT_ENABLE=False):
+        assert exhaust(view, 3, ip=ip) == [200, 200, 200]
+    assert exhaust(view, 1, ip=ip) == [429]
+
+
+def test_default_limit_is_read_per_request(real_backend):
+    """A view without rate= uses the RATELIMIT_DEFAULT_LIMIT in force now."""
+    from django.test import override_settings
+
+    @rate_limit(key="ip")
+    def view(_request):
+        return HttpResponse("ok")
+
+    with override_settings(RATELIMIT_DEFAULT_LIMIT="1/m"):
+        assert exhaust(view, 3, ip="203.0.113.152") == [200, 429, 429]
+
+
+# ---------------------------------------------------------------------------
+# RATELIMIT_ALGORITHM chooses the algorithm for views that do not pass one.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_global_token_bucket_algorithm_applies_to_decorated_views(
+    native_bucket_backend, asynchronous
+):
+    """RATELIMIT_ALGORITHM = "token_bucket" (documented) used to be ignored:
+    decorated views fell back to window counting.
+    """
+    from asgiref.sync import async_to_sync
+
+    from django.test import override_settings
+
+    with override_settings(RATELIMIT_ALGORITHM="token_bucket"):
+        if asynchronous:
+
+            @rate_limit(key="ip", rate="1/m", algorithm_config={"bucket_size": 3})
+            async def view(_request):
+                return HttpResponse("ok")
+
+            call = async_to_sync(view)
+        else:
+
+            @rate_limit(key="ip", rate="1/m", algorithm_config={"bucket_size": 3})
+            def view(_request):
+                return HttpResponse("ok")
+
+            call = view
+        codes = [call(make_request(ip="203.0.113.170")).status_code for _ in range(4)]
+    # A 1/m window would admit one request; a bucket of 3 admits a burst of 3.
+    assert codes == [200, 200, 200, 429]

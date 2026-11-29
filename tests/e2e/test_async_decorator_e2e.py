@@ -26,6 +26,7 @@ style.
 import pytest
 
 from django.http import HttpResponse, JsonResponse
+from django.urls import path
 
 from django_smart_ratelimit import aratelimit, rate_limit
 
@@ -496,3 +497,87 @@ class TestAratelimitAsyncRedisBackend:
 
         assert codes[:4] == [200] * 4
         assert codes[4:] == [429, 429]
+
+
+# ---------------------------------------------------------------------------
+# Key and tier resolution do not run ORM queries on the event loop.
+# ---------------------------------------------------------------------------
+
+
+@rate_limit(key="user", rate="1/m")
+async def _per_user_view(_request):
+    return HttpResponse("ok")
+
+
+urlpatterns = [path("per-user/", _per_user_view)]
+
+_AUTH_SETTINGS = {
+    "ROOT_URLCONF": __name__,
+    "MIDDLEWARE": [
+        "django.contrib.sessions.middleware.SessionMiddleware",
+        "django.contrib.auth.middleware.AuthenticationMiddleware",
+    ],
+    "RATELIMIT_BACKEND": MEMORY,
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("use_tiers", [False, True], ids=["plain", "user-tiers"])
+async def test_user_key_on_async_view_resolves_off_the_event_loop(use_tiers):
+    """Per-user keys work on async views.
+
+    key="user" reads the lazy request.user (session and user queries) and user
+    tiers query the ORM; on an async view both raised SynchronousOnlyOperation.
+    """
+    from asgiref.sync import sync_to_async
+
+    from django.contrib.auth import get_user_model
+    from django.test import AsyncClient, override_settings
+
+    from django_smart_ratelimit.backends import clear_backend_cache
+
+    with override_settings(**_AUTH_SETTINGS, RATELIMIT_USE_USER_TIERS=use_tiers):
+        clear_backend_cache()
+        user = await sync_to_async(get_user_model().objects.create_user)(
+            username=f"async-user-key-{use_tiers}", password="x"
+        )
+        client = AsyncClient()
+        await sync_to_async(client.force_login)(user)
+
+        first = await client.get("/per-user/")
+        second = await client.get("/per-user/")
+        clear_backend_cache()
+    assert (first.status_code, second.status_code) == (200, 429)
+
+
+@pytest.mark.parametrize(
+    "key, hops",
+    [
+        ("ip", False),
+        ("header:X-Api-Key", False),
+        ("user", True),
+        (lambda request, *a, **k: "custom", True),
+    ],
+    ids=["ip", "header", "user", "callable"],
+)
+async def test_only_keys_that_may_touch_the_orm_resolve_in_a_thread(key, hops):
+    """sync_to_async (thread-sensitive) sends work through one shared thread,
+    so ORM-free keys resolve inline on the event loop.
+    """
+    from unittest import mock
+
+    from asgiref.sync import sync_to_async as real_sync_to_async
+
+    from django_smart_ratelimit import decorator as decorator_module
+
+    with use_backend("memory"):
+
+        @rate_limit(key=key, rate="5/m")
+        async def view(_request):
+            return HttpResponse("ok")
+
+        spy = mock.Mock(side_effect=real_sync_to_async)
+        with mock.patch.object(decorator_module, "sync_to_async", spy):
+            response = await view(make_request(ip="203.0.113.190", user=AuthedUser(9)))
+    assert response.status_code == 200
+    assert spy.called is hops

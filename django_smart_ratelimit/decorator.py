@@ -330,24 +330,27 @@ def _invoke_global_response_handler(
         return None
 
 
-def _handle_rate_limit_exceeded(
-    backend_instance: Any,
-    limit_key: str,
-    limit: int,
-    period: int,
-    block: bool,
-    request: Optional[Any] = None,
-    response_callback: Optional[Callable] = None,
-) -> Optional[HttpResponse]:
-    """Handle rate limit exceeded scenario."""
-    if block:
-        response = _create_rate_limit_response(
-            request=request, response_callback=response_callback
-        )
-        reset_time = _get_reset_time(backend_instance, limit_key, period)
-        add_rate_limit_headers(response, limit, 0, reset_time)
-        return response
-    return None
+def _resolution_needs_thread(
+    key: Any, rate: Any, cost: Any, adaptive: Any, settings_obj: Any
+) -> bool:
+    """Whether resolving the limit on an async view may block or query the ORM.
+
+    ``sync_to_async`` (thread-sensitive, as Django requires for the ORM) sends
+    work through one shared thread, a serialisation point under ASGI load, so
+    the common built-in keys resolve inline on the event loop. Callables, user
+    keys, user tiers and adaptive load indicators may touch the database or
+    block, and go to the thread.
+    """
+    if callable(key) or callable(rate) or callable(cost) or adaptive is not None:
+        return True
+    if isinstance(key, str) and (
+        key in ("user", "user_or_ip") or key.startswith("user:")
+    ):
+        # The lazy request.user loads the session and the user.
+        return True
+    # "ip", "header:...", "get:..." / "param:..." and literal keys read only
+    # the request itself.
+    return bool(getattr(settings_obj, "use_user_tiers", False))
 
 
 def _apply_user_tiers(
@@ -481,16 +484,20 @@ def rate_limit(
     """
 
     def decorator(func: Callable) -> Callable:
-        # Get settings if provided or load global
-        _settings = settings
-        if _settings is None:
-            from .config import get_settings
+        from .config import get_settings
 
-            _settings = get_settings()
+        def _current() -> Tuple[Any, Any]:
+            """Settings and rate in force for this request.
 
-        _rate = rate
-        if _rate is None:
-            _rate = _settings.default_limit
+            Read per request (``get_settings()`` is cached and cleared when a
+            RATELIMIT_* setting changes), so ``override_settings`` and the
+            ``disable_ratelimit`` fixture reach views decorated at import.
+            """
+            current = settings if settings is not None else get_settings()
+            return current, (rate if rate is not None else current.default_limit)
+
+        # Decoration-time values, for the early validation below only.
+        _settings, _rate = _current()
 
         # ``rate`` may be a callable ``(request) -> "N/period"`` (e.g. tiered())
         # resolved per request; a string is validated up front as before.
@@ -513,6 +520,10 @@ def rate_limit(
 
             @functools.wraps(func)
             async def wrapper(*args: Any, **kwargs: Any) -> Any:
+                _settings, _rate = _current()
+                _algorithm = (
+                    algorithm if algorithm is not None else _settings.default_algorithm
+                )
                 # Check if rate limiting is globally disabled via RATELIMIT_ENABLE
                 if not _settings.enabled:
                     return await func(*args, **kwargs)
@@ -575,46 +586,53 @@ def rate_limit(
                 if algorithm and hasattr(backend_instance, "config"):
                     backend_instance.config["algorithm"] = algorithm
 
-                # Resolve key + rate + cost + adaptive in one place (v3 pipeline)
-                _eff_rate = _rate(_request) if callable(_rate) else _rate
-                try:
+                # Resolve key + rate + cost + adaptive in one place (v3 pipeline),
+                # then per-user tiers/overrides (no-op unless
+                # RATELIMIT_USE_USER_TIERS; skipped when adaptive owns the limit).
+                # A rate callable, a user key (the lazy request.user) and the
+                # tiers may query the ORM, which Django forbids on the event
+                # loop: those resolve in a worker thread, the rest inline.
+                def _resolve_limit() -> Tuple[str, int, int, int]:
+                    eff_rate = _rate(_request) if callable(_rate) else _rate
                     resolved = resolve_effective_rate(
                         key=key,
-                        rate=_eff_rate,
+                        rate=eff_rate,
                         request=_request,
                         args=args,
                         kwargs=kwargs,
                         adaptive=adaptive,
                         cost=cost,
                     )
-                except KeyGenerationError:
-                    # Configuration error — let it surface so callers fix it.
-                    raise
-
-                limit_key = resolved.key
-                limit = resolved.limit
-                period = resolved.period
-                request_cost = resolved.cost
-
-                # Per-user tiers/overrides (no-op unless RATELIMIT_USE_USER_TIERS).
-                # Skipped when adaptive is active, which owns the limit instead.
-                if adaptive is None:
-                    _tiered = _apply_user_tiers(
-                        _request, _eff_rate, limit_key, _settings
+                    key_, limit_, period_ = (
+                        resolved.key,
+                        resolved.limit,
+                        resolved.period,
                     )
-                    if _tiered is not None:
-                        limit, period, limit_key = _tiered
+                    if adaptive is None:
+                        tiered = _apply_user_tiers(_request, eff_rate, key_, _settings)
+                        if tiered is not None:
+                            limit_, period_, key_ = tiered
+                    return key_, limit_, period_, resolved.cost
+
+                # KeyGenerationError (a configuration error) propagates so
+                # callers fix it.
+                if _resolution_needs_thread(key, _rate, cost, adaptive, _settings):
+                    limit_key, limit, period, request_cost = await sync_to_async(
+                        _resolve_limit
+                    )()
+                else:
+                    limit_key, limit, period, request_cost = _resolve_limit()
 
                 # Decide the allow/deny. token_bucket (and leaky_bucket on
                 # backends with native support) run their sync algorithm check
                 # off the event loop via sync_to_async, so async views get true
                 # bucket semantics instead of window counting.
                 bucket_metadata: Optional[Dict[str, Any]] = None
-                use_bucket = algorithm == "token_bucket" or (
-                    algorithm == "leaky_bucket"
+                use_bucket = _algorithm == "token_bucket" or (
+                    _algorithm == "leaky_bucket"
                     and hasattr(backend_instance, "leaky_bucket_check")
                 )
-                if algorithm == "leaky_bucket" and not use_bucket:
+                if _algorithm == "leaky_bucket" and not use_bucket:
                     logger.warning(
                         "algorithm='leaky_bucket' requires a backend with native "
                         "leaky-bucket support (e.g. the database backend); %s does "
@@ -630,7 +648,7 @@ def rate_limit(
                                 bucket_metadata,
                                 remaining,
                             ) = await sync_to_async(_run_bucket_check)(
-                                cast(str, algorithm),
+                                cast(str, _algorithm),
                                 backend_instance,
                                 limit_key,
                                 limit,
@@ -642,7 +660,7 @@ def rate_limit(
                             logger.error(
                                 "Async %s algorithm failed: %s; falling back to "
                                 "window limiting.",
-                                algorithm,
+                                _algorithm,
                                 exc,
                             )
                             bucket_metadata = None
@@ -680,7 +698,7 @@ def rate_limit(
                     key=limit_key,
                     limit=limit,
                     remaining=remaining,
-                    algorithm=algorithm or "sliding_window",
+                    algorithm=_algorithm or "sliding_window",
                     backend=type(backend_instance).__name__,
                     cost=request_cost,
                 )
@@ -692,7 +710,7 @@ def rate_limit(
                     backend_instance=backend_instance,
                     limit=limit,
                     remaining=remaining,
-                    algorithm=algorithm or "sliding_window",
+                    algorithm=_algorithm or "sliding_window",
                 )
 
                 if not decision.allow:
@@ -744,6 +762,10 @@ def rate_limit(
 
             @functools.wraps(func)
             def wrapper(*args: Any, **kwargs: Any) -> Any:
+                _settings, _rate = _current()
+                _algorithm = (
+                    algorithm if algorithm is not None else _settings.default_algorithm
+                )
                 # Check if rate limiting is globally disabled via RATELIMIT_ENABLE
                 if not _settings.enabled:
                     return func(*args, **kwargs)
@@ -754,12 +776,6 @@ def rate_limit(
                 if not _request:
                     # If no request found, skip rate limiting
                     return func(*args, **kwargs)
-
-                # Check if middleware has already processed this request
-                # to avoid double-counting
-                middleware_processed = getattr(
-                    _request, "_ratelimit_middleware_processed", False
-                )
 
                 # Check skip_if condition
                 if skip_if and callable(skip_if):
@@ -840,25 +856,11 @@ def rate_limit(
                     if _tiered is not None:
                         limit, period, limit_key = _tiered
 
-                # Handle middleware vs decorator scenarios
-                if middleware_processed:
-                    return _handle_middleware_processed_request(
-                        func,
-                        _request,
-                        args,
-                        kwargs,
-                        backend_instance,
-                        limit_key,
-                        limit,
-                        period,
-                        block,
-                        response_callback=response_callback,
-                        shadow=shadow,
-                        cost=request_cost,
-                    )
-
+                # The decorator counts its own key with its own algorithm,
+                # whether or not RateLimitMiddleware also checked the request
+                # (the two use different keys, so nothing is counted twice).
                 # Handle algorithm-specific logic
-                if algorithm == "token_bucket":
+                if _algorithm == "token_bucket":
                     return _handle_token_bucket_algorithm(
                         func,
                         _request,
@@ -875,7 +877,7 @@ def rate_limit(
                         cost=request_cost,
                     )
 
-                if algorithm == "leaky_bucket":
+                if _algorithm == "leaky_bucket":
                     # Leaky bucket needs a backend with an atomic, correct
                     # implementation (the database backend provides
                     # ``leaky_bucket_check``). The generic in-storage fallback is
@@ -924,90 +926,6 @@ def rate_limit(
         return wrapper
 
     return decorator
-
-
-def _handle_middleware_processed_request(
-    func: Callable,
-    _request: Any,
-    args: tuple,
-    kwargs: dict,
-    backend_instance: Any,
-    limit_key: str,
-    limit: int,
-    period: int,
-    block: bool,
-    response_callback: Optional[Callable] = None,
-    shadow: bool = False,
-    cost: int = 1,
-) -> Any:
-    """Handle request when middleware has already processed it."""
-    # Even though middleware processed the request, the decorator should still
-    # track its own limit with its own key (they use different key patterns)
-
-    ctx = RateLimitContext(
-        key=limit_key,
-        limit=limit,
-        period=period,
-        request=_request,
-    )
-
-    try:
-        ctx = check_rate_limit(ctx, backend_instance, cost=cost)
-    except BackendError as e:
-        # Handle backend errors based on configuration
-        handler = get_exception_handler()
-        return handler(_request, e)
-
-    # Apply shadow mode: if shadow=True and the request would have been
-    # blocked, flip the decision to allow but emit a structured log line.
-    decision = handle_shadow_decision(
-        allowed=ctx.allowed,
-        shadow=shadow,
-        request=_request,
-        key=limit_key,
-        limit=limit,
-        remaining=ctx.remaining,
-        algorithm=getattr(backend_instance, "_algorithm", "sliding_window"),
-        backend=type(backend_instance).__name__,
-        cost=cost,
-    )
-    ctx_allowed = decision.allow
-
-    # Check if the decorator's limit is exceeded
-    if not ctx_allowed:
-        if block:
-            # Block the request and return 429
-            return _handle_rate_limit_exceeded(
-                backend_instance,
-                limit_key,
-                limit,
-                period,
-                block,
-                request=_request,
-                response_callback=response_callback,
-            )
-        else:
-            # Non-blocking: execute function but mark as exceeded
-            # Set a flag on the request to indicate rate limit was exceeded
-            if args and hasattr(args[0], "META"):
-                args[0].rate_limit_exceeded = True
-            elif _request:
-                _request.rate_limit_exceeded = True
-
-            response = func(*args, **kwargs)
-            reset_time: Union[int, float] = _get_reset_time(
-                backend_instance, limit_key, period
-            )
-            add_rate_limit_headers(response, limit, 0, reset_time)
-            return response
-
-    # Execute the original function
-    response = func(*args, **kwargs)
-
-    # Update headers with the decorator's limit (this will override middleware headers)
-    reset_time = ctx.reset_time or _get_reset_time(backend_instance, limit_key, period)
-    add_rate_limit_headers(response, limit, ctx.remaining, reset_time)
-    return response
 
 
 def _run_bucket_check(
@@ -1119,7 +1037,13 @@ def _handle_token_bucket_algorithm(
     shadow: bool = False,
     cost: int = 1,
 ) -> Any:
-    """Handle token bucket algorithm logic."""
+    """Handle token bucket algorithm logic.
+
+    Only the limiter's own work runs inside the ``try``: if it fails, the
+    request falls back to window counting. The view runs once, after it, so an
+    exception the view raises propagates instead of being taken for a limiter
+    failure (which used to run the view a second time).
+    """
     try:
         algorithm_instance = TokenBucketAlgorithm(algorithm_config)
         # Token bucket natively supports cost via its ``tokens_requested`` arg.
@@ -1157,39 +1081,18 @@ def _handle_token_bucket_algorithm(
             algorithm="token_bucket",
         )
 
-        if not is_allowed:
-            if block:
-                # Carry the same machine-readable headers on the 429 that the
-                # allowed path and the sliding/fixed-window block path emit, so
-                # clients can back off correctly under a token-bucket limit.
-                response = _create_rate_limit_response(
-                    request=_request,
-                    response_callback=response_callback,
-                )
-                add_token_bucket_headers(
-                    response, metadata, limit, period, rate_limited=True
-                )
-                return response
-            else:
-                # Add rate limit headers but don't block
-                if _request:
-                    _request.rate_limit_exceeded = True
-                elif args and hasattr(args[0], "META"):
-                    args[0].rate_limit_exceeded = True
-
-                response = func(*args, **kwargs)
-                # The request was served: Retry-After is the view's to set.
-                add_token_bucket_headers(
-                    response, metadata, limit, period, rate_limited=False
-                )
-                return response
-
-        # Execute the original function
-        response = func(*args, **kwargs)
-        # Allowed by the limiter, so leave Retry-After entirely alone -- a 429
-        # the view chose to return is answering a different question.
-        add_token_bucket_headers(response, metadata, limit, period, rate_limited=False)
-        return response
+        if not is_allowed and block:
+            # Carry the same machine-readable headers on the 429 that the
+            # allowed path and the sliding/fixed-window block path emit, so
+            # clients can back off correctly under a token-bucket limit.
+            response = _create_rate_limit_response(
+                request=_request,
+                response_callback=response_callback,
+            )
+            add_token_bucket_headers(
+                response, metadata, limit, period, rate_limited=True
+            )
+            return response
 
     except Exception as e:
         # If token bucket fails, fall back to standard rate limiting
@@ -1214,6 +1117,19 @@ def _handle_token_bucket_algorithm(
             cost=cost,
         )
 
+    if not is_allowed:
+        # Not blocking: mark the request and serve it.
+        if _request:
+            _request.rate_limit_exceeded = True
+        elif args and hasattr(args[0], "META"):
+            args[0].rate_limit_exceeded = True
+
+    response = func(*args, **kwargs)
+    # The request was served, so leave Retry-After entirely alone -- a 429 the
+    # view chose to return is answering a different question.
+    add_token_bucket_headers(response, metadata, limit, period, rate_limited=False)
+    return response
+
 
 def _handle_leaky_bucket_algorithm(
     func: Callable,
@@ -1234,7 +1150,8 @@ def _handle_leaky_bucket_algorithm(
 
     Mirrors :func:`_handle_token_bucket_algorithm`. Backends that implement
     ``leaky_bucket_check`` (e.g. the database backend) get an atomic check; the
-    others use :class:`LeakyBucketAlgorithm`'s generic fallback.
+    others use :class:`LeakyBucketAlgorithm`'s generic fallback. As there, the
+    view runs once, outside the ``try`` that guards the limiter.
     """
     try:
         algorithm_instance = LeakyBucketAlgorithm(algorithm_config)
@@ -1270,30 +1187,15 @@ def _handle_leaky_bucket_algorithm(
 
         reset_time = _get_reset_time(backend_instance, limit_key, period)
 
-        if not is_allowed:
-            if block:
-                # Emit the rate-limit headers on the 429 as well (parity with the
-                # allowed path and the window-algorithm block path).
-                response = _create_rate_limit_response(
-                    request=_request,
-                    response_callback=response_callback,
-                )
-                add_rate_limit_headers(response, limit, remaining, reset_time)
-                return response
-            # Non-blocking: mark the request and continue.
-            if _request:
-                _request.rate_limit_exceeded = True
-            elif args and hasattr(args[0], "META"):
-                args[0].rate_limit_exceeded = True
-
-            response = func(*args, **kwargs)
+        if not is_allowed and block:
+            # Emit the rate-limit headers on the 429 as well (parity with the
+            # allowed path and the window-algorithm block path).
+            response = _create_rate_limit_response(
+                request=_request,
+                response_callback=response_callback,
+            )
             add_rate_limit_headers(response, limit, remaining, reset_time)
             return response
-
-        # Execute the original function
-        response = func(*args, **kwargs)
-        add_rate_limit_headers(response, limit, remaining, reset_time)
-        return response
 
     except Exception as e:
         # If leaky bucket fails, fall back to standard rate limiting.
@@ -1316,6 +1218,17 @@ def _handle_leaky_bucket_algorithm(
             shadow=shadow,
             cost=cost,
         )
+
+    if not is_allowed:
+        # Not blocking: mark the request and serve it.
+        if _request:
+            _request.rate_limit_exceeded = True
+        elif args and hasattr(args[0], "META"):
+            args[0].rate_limit_exceeded = True
+
+    response = func(*args, **kwargs)
+    add_rate_limit_headers(response, limit, remaining, reset_time)
+    return response
 
 
 def check_rate_limit(

@@ -76,6 +76,48 @@ the package and its pytest plugin stays silent.
 
 ### Fixed
 
+- **A view that raised ran twice under `token_bucket` or `leaky_bucket`.** The
+  view's own exception was caught as an algorithm failure and the request fell
+  back to window counting, which called the view again (two side effects for
+  one POST). The view now runs once and its exception propagates; only a
+  failure of the limiter itself still falls back to window counting.
+- **Settings were frozen when a view was decorated.** `RATELIMIT_ENABLE`,
+  `RATELIMIT_DEFAULT_LIMIT` and the other settings the decorator reads are now
+  read per request (from the cached settings, refreshed when a `RATELIMIT_*`
+  setting changes). `override_settings(RATELIMIT_ENABLE=False)` and the
+  `disable_ratelimit` pytest fixture now reach views decorated at import.
+- **`RATELIMIT_ALGORITHM = "token_bucket"` (or `"leaky_bucket"`) was ignored by
+  the decorator,** although documented: views that do not pass `algorithm=`
+  silently counted fixed windows. They now use the configured algorithm. If
+  you set one of these globally, decorated views start using it after the
+  upgrade (bucket size defaults to the rate's limit unless `algorithm_config`
+  says otherwise). Async views also report the configured algorithm, rather
+  than `sliding_window`, in shadow-mode logs and OpenTelemetry attributes.
+- **`RATELIMIT_BACKEND_CONFIG` was never applied,** although documented for
+  the database backend: `get_backend()` built the backend without it. It is
+  now passed to the backend named by `RATELIMIT_BACKEND` (not to backends a
+  view names explicitly). If you set it, its options (for example
+  `"algorithm"` or `"enable_background_cleanup"`) take effect after the
+  upgrade.
+- **A token-bucket decorator behind `RateLimitMiddleware` counted fixed
+  windows.** Once the middleware had seen a request, the decorator skipped its
+  algorithm dispatch. It now applies its own algorithm, still on its own key.
+- **Async views with a per-user key or user tiers raised
+  `SynchronousOnlyOperation`.** `key="user"` reads the lazy `request.user`,
+  and tiers query the database. On async views the decorator now resolves
+  user keys, callable keys, rates and costs, tiers and adaptive limits in a
+  worker thread; built-in keys that read only the request (`"ip"`,
+  `"header:..."`, `"get:..."`, literal keys) resolve inline. The middleware's
+  async path, which since 4.12.2 sent every request through that thread, now
+  does the same: the default IP key without dynamic rules or tiers resolves
+  inline. This avoids funnelling every async request through Django's single
+  thread-sensitive worker thread.
+
+**Behaviour change for two configurations** (both previously contradicted the
+documentation): if you set a bucket algorithm globally
+(`RATELIMIT_ALGORITHM = "token_bucket"` or `"leaky_bucket"`), or use a
+bucket-algorithm decorator behind `RateLimitMiddleware`, decorated views now
+actually use that algorithm instead of counting fixed windows.
 - **Documentation that described behaviour the library does not have.** No
   code changed; the docs now match what it does:
   - The middleware is optional (the decorator or the DRF throttles work on

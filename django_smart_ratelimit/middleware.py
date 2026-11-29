@@ -402,8 +402,18 @@ class RateLimitMiddleware:
         # Resolve the limit for this request: a matching dynamic DB rule takes
         # precedence over the static RATE_LIMITS / DEFAULT_RATE config.
         # Key functions (a lazy request.user), dynamic rules and tiers may hit
-        # the ORM, which Django forbids from async code: run them in a thread.
-        rate, key, block = await sync_to_async(self._resolve_request_limit)(request)
+        # the ORM, which Django forbids from async code: those run in a thread.
+        # The default IP key reads only the request and resolves inline, so the
+        # common configuration does not funnel every request through the one
+        # thread-sensitive worker thread.
+        if (
+            self.key_function is default_key_function
+            and not self.use_dynamic_rules
+            and not self.use_user_tiers
+        ):
+            rate, key, block = self._resolve_request_limit(request)
+        else:
+            rate, key, block = await sync_to_async(self._resolve_request_limit)(request)
         limit, period = parse_rate(rate)
 
         # Check rate limit
