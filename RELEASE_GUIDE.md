@@ -1,82 +1,82 @@
 # Release Guide for Django Smart Ratelimit
 
-This project uses [Commitizen](https://commitizen-tools.github.io/commitizen/)
-for version bumping and tagging, and GitHub Actions for publishing. Pushing a
-version tag (`vX.Y.Z`) is the single source of truth that triggers a release.
+`main` is protected: it changes only through merged pull requests whose
+required checks have passed. A release is therefore a pull request that bumps
+the version, followed by a version tag on its merge commit. Pushing the tag
+(`vX.Y.Z`) is what publishes the release.
 
 ## Version sources
 
-Commitizen is configured in `pyproject.toml` (`[tool.commitizen]`) and keeps the
-version in sync across:
+The version lives in two places, kept equal:
 
-- `django_smart_ratelimit/__init__.py` (`__version__`)
 - `pyproject.toml` (`version`)
+- `django_smart_ratelimit/__init__.py` (`__version__`)
 
-Tags use the format `v$version` (e.g. `v4.0.0`).
+Tags use the format `vX.Y.Z` (e.g. `v4.12.2`).
 
-## Quick Release Checklist
+## Releasing
 
-### 1. Pre-Release Preparation
+### 1. Before you start
 
-- [ ] Ensure you are on the `main` branch with a clean working tree
-- [ ] Pull the latest changes: `git pull origin main`
-- [ ] Run the local checks: `make ci-check`
-- [ ] Make sure your commits follow Conventional Commits (Commitizen derives the
-      next version and the changelog from them)
+- [ ] Everything going into the release is merged to `main`.
+- [ ] `CHANGELOG.md` has an `## [Unreleased]` section listing it.
+- [ ] Your working tree is clean, and `make ci-check` passes.
 
-### 2. Bump the version with Commitizen (Recommended)
-
-```bash
-# Auto-detect the next version from the commit history and update the
-# version files, the CHANGELOG, create the bump commit and the vX.Y.Z tag:
-cz bump --changelog
-
-# Then push the commit and the tag:
-git push origin main --follow-tags
-```
-
-To force a specific bump level instead of auto-detection:
+### 2. Open the release pull request
 
 ```bash
-cz bump --increment MAJOR --changelog   # or MINOR / PATCH
+make release VERSION=X.Y.Z
 ```
 
-`cz bump` will:
+This creates a `release/vX.Y.Z` branch from `origin/main`, sets the version in
+both files, dates the changelog (the `[Unreleased]` entries become
+`## [X.Y.Z] - YYYY-MM-DD`, under a new empty `[Unreleased]`), commits
+`release: vX.Y.Z`, pushes the branch and opens the pull request with `gh`. It
+never pushes to `main` and never tags.
 
-1. Determine the new version (from commit history, or the `--increment` you pass)
-2. Update the version in `django_smart_ratelimit/__init__.py` and `pyproject.toml`
-3. Update `CHANGELOG.md`
-4. Create the bump commit and the `vX.Y.Z` tag
+To do the same by hand: branch from `origin/main` as `release/vX.Y.Z`, make the
+three edits, commit, push and open a pull request titled `release: vX.Y.Z`.
 
-Pushing the tag triggers the publish workflow (see below).
+### 3. Merge it
 
-### 3. Makefile shortcut (alternative)
+Merge the pull request once its checks pass (squash merge, like every other
+pull request).
 
-`make release VERSION=X.Y.Z` performs an equivalent bump-and-tag flow with an
-explicit version. It checks you are on `main` with a clean tree, updates the
-version in `django_smart_ratelimit/__init__.py` and `pyproject.toml`, commits,
-pushes `main`, and creates and pushes the `vX.Y.Z` tag.
+### 4. Tag the merge commit
 
-> Prefer `cz bump` for normal releases so the version and changelog are derived
-> from the commit history. Use `make release` only when you need to pin an exact
-> version manually.
+Check that the merge commit is on `main` and carries the new version, then tag
+that commit and push the tag:
 
-### 4. What Happens Automatically
+```bash
+git fetch origin
+git log -1 --format='%H %s' origin/main   # the "release: vX.Y.Z (#NNN)" commit
+git show origin/main:pyproject.toml | grep '^version'   # version = "X.Y.Z"
+git tag -a vX.Y.Z -m "Release vX.Y.Z" <merge commit>
+git push origin vX.Y.Z
+```
 
-Once the `vX.Y.Z` tag is pushed, the `Publish to PyPI` workflow
-(`.github/workflows/publish.yml`) will:
+If other pull requests merged after the release pull request, tag the release
+merge commit itself, not the tip of `main`.
 
-1. Build the package and run `twine check`
-2. Publish to TestPyPI (advisory; failures do not block the release)
-3. Publish to PyPI using `PYPI_API_TOKEN` (uses `skip-existing`, so re-running
-   for an already-published version is a no-op)
-4. Create the GitHub Release with auto-generated release notes
+### 5. What happens automatically
+
+Pushing the `vX.Y.Z` tag runs the `Publish to PyPI` workflow
+(`.github/workflows/publish.yml`):
+
+1. Runs the test suite with live Redis, MongoDB and Memcached; nothing is
+   published if it fails.
+2. Builds the package and runs `twine check`.
+3. Publishes to TestPyPI (advisory; failures do not block the release).
+4. Publishes to PyPI using `PYPI_API_TOKEN` (with `skip-existing`, so re-running
+   for an already-published version is a no-op).
+5. Creates the GitHub Release with auto-generated release notes.
 
 No manual PyPI interaction is needed.
 
-### 5. Manual Publishing (Emergency Only)
+### 6. Manual publishing (emergency only)
 
-If automation fails and you need to publish manually:
+If the workflow fails and you need to publish by hand, from a checkout of the
+tagged commit:
 
 ```bash
 rm -rf dist/ build/
@@ -85,46 +85,12 @@ python3 -m twine check dist/*
 python3 -m twine upload dist/*
 ```
 
-## Manual Version Update (If Needed)
+## Commit messages
 
-If you cannot use Commitizen, update both version sources and keep them in sync:
-
-`django_smart_ratelimit/__init__.py`:
-
-```python
-__version__ = "X.Y.Z"
-```
-
-`pyproject.toml`:
-
-```toml
-version = "X.Y.Z"
-```
-
-Then add a matching entry to `CHANGELOG.md`:
-
-```markdown
-## [X.Y.Z] - YYYY-MM-DD
-
-### Added
-
-- New feature description
-
-### Changed
-
-- Improvement description
-
-### Fixed
-
-- Bug fix description
-```
-
-Finally, create and push the tag to trigger the release:
-
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin main --follow-tags
-```
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
+(`fix:`, `feat:`, `docs:`, ...). The commitizen `commit-msg` hook installed by
+`make dev` checks the format. Version bumps go through the release pull
+request above, not `cz bump`, which commits and tags on `main` directly.
 
 ## PyPI Links
 
@@ -181,8 +147,11 @@ After each release:
 2. **Version Conflict**: Ensure the version number is unique. The publish job
    uses `skip-existing`, so an already-published version is silently skipped.
 3. **Build Failed**: Check `pyproject.toml` syntax.
-4. **Wrong/Missing Changelog**: Ensure your commits follow Conventional Commits
-   so `cz bump` can generate the changelog.
+4. **Wrong or missing changelog**: the release pull request only dates the
+   `[Unreleased]` section; check it lists everything before merging.
+5. **Tag on the wrong commit**: cancel the `Publish to PyPI` run in GitHub
+   Actions while its test job is still running, delete the tag
+   (`git push --delete origin vX.Y.Z`), then tag the release merge commit.
 
 ### Getting Help
 

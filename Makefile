@@ -98,60 +98,35 @@ check-versions:
 	@echo "CHANGELOG.md (latest):"
 	@head -15 CHANGELOG.md | grep -E "^\## \[" | head -2
 
-# Release workflow - Automated version bump and tag creation
-# Usage: make release VERSION=0.8.9
-# Prerequisites:
-#   1. Update CHANGELOG.md manually before running
-#   2. Ensure working tree is clean
-#   3. Ensure you're on main branch
-# This will:
-#   1. Update version in all files
-#   2. Commit the version bump
-#   3. Push commit to origin/main
-#   4. Create and push tag (triggers PyPI publish via GitHub Actions)
+# Release, step 1 of 2: open the release PR.
+# Usage: make release VERSION=X.Y.Z
+# From origin/main this creates release/vX.Y.Z, sets the version in
+# pyproject.toml and django_smart_ratelimit/__init__.py, dates the CHANGELOG's
+# [Unreleased] section as [X.Y.Z], commits, pushes the branch and opens a PR.
+# It never pushes to main and never tags: main only changes through a merged
+# PR, and the tag comes after the merge (step 2, see RELEASE_GUIDE.md).
 release:
-	@if [ -z "$(VERSION)" ]; then \
-		echo "❌ Error: VERSION not specified."; \
-		echo "Usage: make release VERSION=0.8.9"; \
-		exit 1; \
-	fi
-	@echo "🔍 Pre-flight checks..."
-	@if [ "$$(git branch --show-current)" != "main" ]; then \
-		echo "❌ Error: Not on main branch. Switch to main first."; \
-		exit 1; \
-	fi
-	@if [ -n "$$(git status --porcelain)" ]; then \
-		echo "❌ Error: Working tree is not clean. Commit or stash changes first."; \
-		git status --short; \
-		exit 1; \
-	fi
-	@echo "✅ On main branch and working tree is clean"
+	@echo "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || \
+		{ echo "Usage: make release VERSION=X.Y.Z"; exit 1; }
+	@test -z "$$(git status --porcelain)" || \
+		{ echo "Working tree is not clean:"; git status --short; exit 1; }
+	@grep -q '^## \[Unreleased\]' CHANGELOG.md || \
+		{ echo "CHANGELOG.md has no '## [Unreleased]' section"; exit 1; }
+	git fetch origin main
+	git switch -c release/v$(VERSION) origin/main
+	perl -pi -e 's/^version = ".*"/version = "$(VERSION)"/' pyproject.toml
+	perl -pi -e 's/^__version__ = ".*"/__version__ = "$(VERSION)"/' django_smart_ratelimit/__init__.py
+	perl -pi -e 's/^## \[Unreleased\]$$/## [Unreleased]\n\n## [$(VERSION)] - '"$$(date +%Y-%m-%d)"'/' CHANGELOG.md
+	@grep -q '^version = "$(VERSION)"' pyproject.toml && \
+		grep -q '^__version__ = "$(VERSION)"' django_smart_ratelimit/__init__.py && \
+		grep -q '^## \[$(VERSION)\] - ' CHANGELOG.md || \
+		{ echo "Version update failed; inspect the diff"; exit 1; }
+	git commit -am "release: v$(VERSION)"
+	git push -u origin release/v$(VERSION)
+	gh pr create --base main --title "release: v$(VERSION)" \
+		--body "Bumps the version to $(VERSION) and dates the changelog. Merge once the checks pass, then tag the merge commit (RELEASE_GUIDE.md, step 2)."
 	@echo ""
-	@echo "📝 Updating version to $(VERSION)..."
-	@sed -i '' 's/__version__ = ".*"/__version__ = "$(VERSION)"/' django_smart_ratelimit/__init__.py
-	@sed -i '' 's/^version = ".*"/version = "$(VERSION)"/' pyproject.toml
-	@echo "✅ Version updated in all files"
-	@echo ""
-	@echo "📦 Committing version bump..."
-	@git add django_smart_ratelimit/__init__.py pyproject.toml
-	@git commit -m "bump: version $(VERSION)"
-	@echo "✅ Version bump committed"
-	@echo ""
-	@echo "⬆️  Pushing commit to origin/main..."
-	@git push origin main
-	@echo "✅ Commit pushed"
-	@echo ""
-	@echo "🏷️  Creating and pushing tag v$(VERSION)..."
-	@git tag -a v$(VERSION) -m "Release v$(VERSION)"
-	@git push origin v$(VERSION)
-	@echo "✅ Tag v$(VERSION) pushed"
-	@echo ""
-	@echo "=========================================="
-	@echo "🎉 Release $(VERSION) completed successfully!"
-	@echo "=========================================="
-	@echo ""
-	@echo "📋 Next steps:"
-	@echo "  1. Monitor GitHub Actions: https://github.com/YasserShkeir/django-smart-ratelimit/actions"
-	@echo "  2. The tag push will trigger automatic PyPI publication"
-	@echo "  3. Verify on PyPI: https://pypi.org/project/django-smart-ratelimit/"
-	@echo "  4. (Optional) Create GitHub Release: https://github.com/YasserShkeir/django-smart-ratelimit/releases/new?tag=v$(VERSION)"
+	@echo "Next: merge the PR once its checks pass, then tag the merge commit:"
+	@echo "  git fetch origin && git log -1 --format='%H %s' origin/main"
+	@echo "  git tag -a v$(VERSION) -m 'Release v$(VERSION)' <merge commit>"
+	@echo "  git push origin v$(VERSION)"
