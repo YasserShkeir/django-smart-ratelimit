@@ -20,18 +20,24 @@ Coverage:
     - Database backend (``@pytest.mark.django_db``) round-trip and enforcement.
 """
 
+import asyncio
 import time
 
 import pytest
 
 from django.test import override_settings
 
-from django_smart_ratelimit.backends import clear_backend_cache, get_backend
+from django_smart_ratelimit.backends import (
+    clear_backend_cache,
+    get_async_backend,
+    get_backend,
+)
 from django_smart_ratelimit.backends.multi import MultiBackend
 from django_smart_ratelimit.decorator import rate_limit
 
 from .conftest import (  # noqa: F401  (real_backend is a pytest fixture)
     MEMORY,
+    MONGODB,
     REDIS,
     exhaust,
     real_backend,
@@ -500,3 +506,262 @@ def test_memory_backend_is_the_default_when_setting_unset(settings):
     finally:
         reset_settings()
         clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# MongoDB fixed window under either clock alignment
+# ---------------------------------------------------------------------------
+
+
+@skip_without_mongo
+@pytest.mark.parametrize("align", [True, False])
+def test_mongodb_fixed_window_enforces_with_any_alignment(align):
+    """Fixed-window counting on MongoDB enforces under any clock alignment.
+
+    Pre-fix, with ALIGN_WINDOW_TO_CLOCK=False the counter document was keyed on a
+    per-request microsecond timestamp, so every request inserted a fresh count=1
+    document and the limit was never enforced.
+    """
+    from pymongo import MongoClient
+
+    MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+    with override_settings(
+        RATELIMIT_BACKEND=MONGODB,
+        RATELIMIT_MONGODB={
+            "host": "localhost",
+            "port": 27017,
+            "database": "ratelimit",
+            "algorithm": "fixed_window",
+        },
+        RATELIMIT_ALIGN_WINDOW_TO_CLOCK=align,
+    ):
+        from django_smart_ratelimit.backends import clear_backend_cache, get_backend
+
+        clear_backend_cache()
+        try:
+            backend = get_backend()
+            counts = [backend.incr("mongo-fw", 60) for _ in range(5)]
+            assert counts == [1, 2, 3, 4, 5]
+        finally:
+            clear_backend_cache()
+            MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+
+
+# ---------------------------------------------------------------------------
+# Async Redis backend: same settings and keyspace as the sync backend
+# ---------------------------------------------------------------------------
+
+
+def test_async_redis_backend_matches_sync_key_prefix():
+    """Async backend shares the sync key prefix and honors RATELIMIT_KEY_PREFIX.
+
+    (It previously hardcoded "rl:" and ignored the setting.)
+    """
+    clear_backend_cache()
+    sync = get_backend("redis")
+    asyncb = get_async_backend("redis")
+    assert sync.key_prefix == asyncb.key_prefix
+
+    clear_backend_cache()
+    with override_settings(RATELIMIT_KEY_PREFIX="myapp:"):
+        assert get_async_backend("redis").key_prefix == "myapp:"
+    clear_backend_cache()
+
+
+def test_async_redis_backend_honors_algorithm_setting():
+    """The async backend honors RATELIMIT_ALGORITHM (was hardcoded sliding_window)."""
+    clear_backend_cache()
+    with override_settings(RATELIMIT_ALGORITHM="fixed_window"):
+        assert get_async_backend("redis").algorithm == "fixed_window"
+    clear_backend_cache()
+
+
+@skip_without_redis
+def test_sync_and_async_share_one_counter_fixed_window():
+    """A sync incr and an async aincr for the same key hit ONE counter.
+
+    Pre-fix the async backend used a different prefix ("rl:" vs "ratelimit:") and
+    omitted the fixed-window clock-align suffix, so it wrote to a separate key —
+    a client alternating sync/async endpoints got ~2x the limit.
+    """
+    import redis as redis_module
+
+    redis_module.Redis(host="localhost", port=6379, db=0).flushdb()
+    clear_backend_cache()
+    with override_settings(RATELIMIT_ALGORITHM="fixed_window"):
+        sync = get_backend("redis")
+        asyncb = get_async_backend("redis")
+        first = sync.incr("e2e:sync-async:shared", 60)
+        second = asyncio.run(asyncb.aincr("e2e:sync-async:shared", 60))
+        assert first == 1
+        assert second == 2  # shared counter -> 2, not a fresh 1
+    clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# Backend shutdown and connection settings
+# ---------------------------------------------------------------------------
+
+
+def test_multi_backend_shutdown_stops_health_thread():
+    """MultiBackend.shutdown() stops the daemon health-check thread.
+
+    The thread previously had no stop hook, so it ran until interpreter exit and
+    could write to stderr during teardown (an intermittent SIGABRT in CI). It is
+    now stoppable and registered for atexit cleanup.
+    """
+    from django_smart_ratelimit.backends.multi import (
+        _LIVE_MULTI_BACKENDS,
+        MultiBackend,
+    )
+
+    with override_settings(
+        RATELIMIT_BACKENDS=[
+            {
+                "name": "m1",
+                "backend": "django_smart_ratelimit.backends.memory.MemoryBackend",
+                "config": {},
+            },
+            {
+                "name": "m2",
+                "backend": "django_smart_ratelimit.backends.memory.MemoryBackend",
+                "config": {},
+            },
+        ],
+        RATELIMIT_HEALTH_CHECK_INTERVAL=1,
+    ):
+        backend = MultiBackend()
+        assert backend in _LIVE_MULTI_BACKENDS
+        assert backend._health_thread is not None
+        assert backend._health_thread.is_alive()
+        backend.shutdown()
+        backend._health_thread.join(timeout=2)
+        assert not backend._health_thread.is_alive()
+
+
+def test_memory_backend_shutdown_stops_cleanup_thread():
+    """MemoryBackend.shutdown() stops its daemon cleanup thread (atexit-registered)."""
+    from django_smart_ratelimit.backends.memory import (
+        _LIVE_MEMORY_BACKENDS,
+        MemoryBackend,
+    )
+
+    backend = MemoryBackend(enable_background_cleanup=True)
+    assert backend in _LIVE_MEMORY_BACKENDS
+    assert backend._cleanup_thread is not None
+    assert backend._cleanup_thread.is_alive()
+    backend.shutdown()
+    backend._cleanup_thread.join(timeout=2)
+    assert not backend._cleanup_thread.is_alive()
+
+
+@skip_without_mongo
+def test_mongodb_backend_honors_uri():
+    """A configured ``uri`` is used to connect (was silently ignored)."""
+    clear_backend_cache()
+    with override_settings(
+        RATELIMIT_BACKEND="django_smart_ratelimit.backends.mongodb.MongoDBBackend",
+        RATELIMIT_MONGODB={
+            "uri": "mongodb://localhost:27017",
+            "database": "ratelimit",
+            "algorithm": "fixed_window",
+        },
+    ):
+        backend = get_backend()
+        # If the uri were ignored it would still hit localhost, so prove the
+        # connection is live and functional rather than asserting on internals.
+        assert backend.incr("e2e:mongo-uri", 60) == 1
+    clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# Database token-bucket model stores bucket sizes above 2**31-1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_token_bucket_model_accepts_large_bucket_size():
+    """bucket_size above 2**31-1 is storable (fields widened to BigInteger)."""
+    from django.utils import timezone
+
+    from django_smart_ratelimit.models import RateLimitTokenBucket
+
+    big = 3_000_000_000  # > 2**31 - 1
+    bucket = RateLimitTokenBucket.objects.create(
+        key="v410:big",
+        tokens=float(big),
+        bucket_size=big,
+        refill_rate=1.0,
+        last_update=timezone.now(),
+    )
+    bucket.refresh_from_db()
+    assert bucket.bucket_size == big
+
+
+# ---------------------------------------------------------------------------
+# MultiBackend on live stores: round robin and failover
+# ---------------------------------------------------------------------------
+
+
+@skip_without_redis
+def test_multi_backend_round_robin_distributes_writes():
+    """round_robin strategy spreads increments across the configured backends."""
+    from django_smart_ratelimit.backends.multi import MultiBackend
+
+    with override_settings(
+        RATELIMIT_BACKENDS=[
+            {"name": "a", "backend": MEMORY, "config": {}},
+            {"name": "b", "backend": MEMORY, "config": {}},
+        ],
+        RATELIMIT_MULTI_BACKEND_STRATEGY="round_robin",
+        RATELIMIT_HEALTH_CHECK_INTERVAL=30,
+    ):
+        multi = MultiBackend()
+        try:
+            for _ in range(6):
+                multi.incr("rr:key", 60)
+            (_an, a), (_bn, b) = multi.backends
+            # Both backends received at least one write (not all on one).
+            assert a.get_count("rr:key", 60) > 0
+            assert b.get_count("rr:key", 60) > 0
+        finally:
+            multi.shutdown()
+
+
+@skip_without_mongo
+def test_multi_backend_fails_over_to_a_second_live_store():
+    """With a dead primary and a LIVE secondary (MongoDB), enforcement still
+    works -- failover lands on the second real store, not just memory.
+    """
+    from django_smart_ratelimit.backends import clear_backend_cache, get_backend
+
+    with override_settings(
+        RATELIMIT_BACKEND="django_smart_ratelimit.backends.multi.MultiBackend",
+        RATELIMIT_BACKENDS=[
+            {
+                "name": "dead",
+                "backend": REDIS,
+                "config": {"host": "127.0.0.1", "port": 6399},
+            },
+            {
+                "name": "mongo",
+                "backend": MONGODB,
+                "config": {"host": "localhost", "port": 27017, "database": "ratelimit"},
+            },
+        ],
+        RATELIMIT_MULTI_BACKEND_STRATEGY="first_healthy",
+        RATELIMIT_FAIL_OPEN=True,
+        RATELIMIT_HEALTH_CHECK_INTERVAL=0,
+    ):
+        from pymongo import MongoClient
+
+        MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+        clear_backend_cache()
+        try:
+            backend = get_backend()
+            counts = [backend.incr("failover:key", 60) for _ in range(3)]
+            # MongoDB (the live secondary) served and counted the requests.
+            assert counts == [1, 2, 3]
+        finally:
+            clear_backend_cache()
+            MongoClient(host="localhost", port=27017).drop_database("ratelimit")

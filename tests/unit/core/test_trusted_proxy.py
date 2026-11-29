@@ -1,4 +1,4 @@
-"""Tests for proxy-trust-aware client IP extraction (v3.1.0)."""
+"""Tests for proxy-trust-aware client IP extraction."""
 
 import logging
 from unittest.mock import Mock, patch

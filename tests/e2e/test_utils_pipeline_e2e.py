@@ -29,10 +29,15 @@ store before/after, and every test uses DISTINCT IPs / keys so tests never leak
 into one another.
 """
 
+import threading
+
 import pytest
 
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.http import HttpResponse
+from django.test import override_settings
 
 from django_smart_ratelimit import (
     POLICY_ALLOW,
@@ -937,3 +942,107 @@ def test_header_and_param_enum_prefixes_work_in_decorator(real_backend):
     assert _codes(param_view, acme) == [OK, OK, TOO_MANY]
     globex = [make_request(ip="198.51.100.131", params={"tenant": "globex"})]
     assert _codes(param_view, globex) == [OK]
+
+
+# ---------------------------------------------------------------------------
+# Configuration: overrides do not mutate settings; negative limits rejected
+# ---------------------------------------------------------------------------
+
+
+def test_config_manager_does_not_mutate_settings_config():
+    """A per-call override must not rewrite the user's RATELIMIT_CONFIG_* dict."""
+    with override_settings(RATELIMIT_CONFIG_API={"rate": "100/h", "key": "ip"}):
+        RateLimitConfigManager().get_config("api", rate="5/m")
+        # A fresh lookup with no override must still see the original rate.
+        assert RateLimitConfigManager().get_config("api")["rate"] == "100/h"
+
+
+def test_parse_rate_rejects_negative_limit():
+    """A negative limit is a misconfiguration, not a silent deny-all."""
+    with pytest.raises(ImproperlyConfigured):
+        parse_rate("-5/m")
+    with pytest.raises(ImproperlyConfigured):
+        parse_rate("-5/30s")
+
+
+# ---------------------------------------------------------------------------
+# ratelimit_cleanup rejects a non-positive --batch-size
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_ratelimit_cleanup_rejects_nonpositive_batch_size():
+    """A non-positive --batch-size errors clearly instead of crashing / no-op."""
+    with pytest.raises(CommandError):
+        call_command("ratelimit_cleanup", batch_size=-1)
+    with pytest.raises(CommandError):
+        call_command("ratelimit_cleanup", batch_size=0)
+
+
+# ---------------------------------------------------------------------------
+# validate_rate_config rejects a negative leak rate
+# ---------------------------------------------------------------------------
+
+
+def test_validate_rejects_negative_leaky_leak_rate():
+    """A negative leaky-bucket leak_rate is a misconfiguration, not a silent
+    fill-over-time limiter.
+    """
+    from django.core.exceptions import ImproperlyConfigured
+
+    from django_smart_ratelimit.backends.utils import validate_rate_config
+
+    with pytest.raises(ImproperlyConfigured):
+        validate_rate_config("10/m", "leaky_bucket", {"leak_rate": -1})
+    with pytest.raises(ImproperlyConfigured):
+        validate_rate_config("10/m", "leaky_bucket", {"bucket_capacity": 0})
+
+
+# ---------------------------------------------------------------------------
+# Adaptive limiter: adding indicators is thread-safe
+# ---------------------------------------------------------------------------
+
+
+def test_adaptive_add_indicator_is_thread_safe():
+    """Concurrently adding indicators while computing the limit must not raise
+    'list changed size during iteration'.
+    """
+    from django_smart_ratelimit.adaptive import (
+        AdaptiveRateLimiter,
+        CustomLoadIndicator,
+    )
+
+    limiter = AdaptiveRateLimiter(base_limit=100, update_interval=0.0)
+    errors = []
+    stop = threading.Event()
+
+    def adder(start):
+        i = start
+        while not stop.is_set():
+            try:
+                limiter.add_indicator(
+                    CustomLoadIndicator(f"ind-{i}", lambda: 0.5), weight=1.0
+                )
+                limiter.remove_indicator(f"ind-{i}")
+            except Exception as exc:  # pragma: no cover - the bug would land here
+                errors.append(exc)
+                return
+            i += 100
+
+    def reader():
+        while not stop.is_set():
+            try:
+                limiter.get_effective_limit()
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+                return
+
+    threads = [threading.Thread(target=adder, args=(n,)) for n in range(3)]
+    threads.append(threading.Thread(target=reader))
+    for t in threads:
+        t.start()
+    threading.Event().wait(0.3)
+    stop.set()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors, f"thread-safety error: {errors[:1]}"

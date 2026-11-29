@@ -34,9 +34,12 @@ from django.test import AsyncClient, override_settings
 from django.urls import path
 from django.views import View
 
-from django_smart_ratelimit.backends import clear_backend_cache
+from django_smart_ratelimit.backends import (
+    clear_backend_cache,
+)
 from django_smart_ratelimit.config import reset_settings
 from django_smart_ratelimit.middleware import RateLimitMiddleware
+from django_smart_ratelimit.policy.lists import IPList
 
 from .conftest import AuthedUser, exhaust, make_request
 
@@ -752,3 +755,100 @@ def test_middleware_fail_closed_refuses_to_start_when_backend_is_down():
                 RateLimitMiddleware(ok_view)
         finally:
             clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# IP lists: IPv4-mapped addresses, malformed entries, parsed once
+# ---------------------------------------------------------------------------
+
+
+def test_iplist_matches_ipv4_mapped_ipv6():
+    """``::ffff:1.2.3.4`` must match an IPv4 list entry ``1.2.3.4``.
+
+    Pre-fix, the mapped form slipped past a deny list keyed on the plain IPv4.
+    """
+    ips = IPList(["1.2.3.4", "10.0.0.0/8"])
+    assert ips.contains("1.2.3.4")
+    assert ips.contains("::ffff:1.2.3.4")
+    assert ips.contains("::ffff:10.1.2.3")
+    assert not ips.contains("::ffff:9.9.9.9")
+
+
+def test_malformed_inline_deny_list_fails_fast():
+    """A malformed inline CIDR must fail fast at middleware construction.
+
+    Pre-fix it was swallowed per request, silently disabling the deny list
+    (failing open) instead of surfacing the misconfiguration.
+    """
+    with override_settings(
+        RATELIMIT_MIDDLEWARE={
+            "DEFAULT_RATE": "100/m",
+            "DENY_LIST": ["203.0.113.0/24", "10.0.0.0/33"],  # /33 is invalid
+        }
+    ):
+        with pytest.raises(Exception):
+            RateLimitMiddleware(lambda request: HttpResponse("ok"))
+
+
+def test_middleware_parses_policy_lists_once():
+    """Middleware stores a parsed IPList built once at init.
+
+    It must not keep the raw value to re-parse / re-fetch on every request.
+    """
+    with override_settings(
+        RATELIMIT_MIDDLEWARE={"DEFAULT_RATE": "100/m", "DENY_LIST": ["203.0.113.0/24"]}
+    ):
+        middleware = RateLimitMiddleware(lambda request: HttpResponse("ok"))
+        assert isinstance(middleware.deny_list, IPList)
+
+
+# ---------------------------------------------------------------------------
+# Rates are validated when the middleware is built
+# ---------------------------------------------------------------------------
+
+
+def test_middleware_validates_rates_at_construction():
+    """A malformed DEFAULT_RATE / RATE_LIMITS raises at init, not a 500 per request."""
+    clear_backend_cache()
+    with override_settings(
+        RATELIMIT_MIDDLEWARE={"BACKEND": "memory", "DEFAULT_RATE": "1000 per hour"}
+    ):
+        with pytest.raises(ImproperlyConfigured):
+            RateLimitMiddleware(lambda request: HttpResponse("ok"))
+    with override_settings(
+        RATELIMIT_MIDDLEWARE={
+            "BACKEND": "memory",
+            "DEFAULT_RATE": "100/m",
+            "RATE_LIMITS": {"/api/": "bogus"},
+        }
+    ):
+        with pytest.raises(ImproperlyConfigured):
+            RateLimitMiddleware(lambda request: HttpResponse("ok"))
+    clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# Header merge with a downstream response that sets only some headers
+# ---------------------------------------------------------------------------
+
+
+def test_middleware_header_merge_tolerates_missing_remaining():
+    """A downstream response that sets X-RateLimit-Limit but not -Remaining must
+    not crash the header merge (was int(float('inf')) -> OverflowError).
+    """
+
+    def view(_request):
+        response = HttpResponse("ok")
+        response["X-RateLimit-Limit"] = "100"  # Limit set, Remaining absent
+        return response
+
+    with override_settings(
+        RATELIMIT_MIDDLEWARE={"BACKEND": "memory", "DEFAULT_RATE": "50/m"}
+    ):
+        clear_backend_cache()
+        middleware = RateLimitMiddleware(view)
+        response = middleware(make_request(ip="9.3.3.3", path="/x"))
+        assert response.status_code == 200
+        # The stricter middleware limit (50) wins the merge.
+        assert response.headers["X-RateLimit-Limit"] == "50"
+        clear_backend_cache()

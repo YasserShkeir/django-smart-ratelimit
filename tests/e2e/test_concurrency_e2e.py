@@ -18,6 +18,8 @@ rather than asserted with a fudge factor that would hide real over-admission.
 """
 
 import asyncio
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -27,7 +29,12 @@ from django.http import HttpResponse
 from django_smart_ratelimit import rate_limit
 from django_smart_ratelimit.enums import Algorithm
 
-from .conftest import make_request, skip_without_redis, use_backend
+from .conftest import (
+    make_request,
+    skip_unless_postgres,
+    skip_without_redis,
+    use_backend,
+)
 
 # Backends with an atomic sync increment -> exact admission is a hard guarantee.
 _ATOMIC_SYNC = [
@@ -145,3 +152,110 @@ async def test_concurrent_async_redis_admits_exactly_the_limit():
         codes = await asyncio.gather(*[hit(ip) for _ in range(40)])
         assert codes.count(200) == 10
         assert codes.count(429) == 30
+
+
+# ---------------------------------------------------------------------------
+# Database sliding window under concurrency (PostgreSQL)
+# ---------------------------------------------------------------------------
+
+
+@skip_unless_postgres
+@pytest.mark.django_db(transaction=True)
+def test_database_sliding_window_atomic_under_concurrency():
+    """Concurrent increments for one key admit EXACTLY the limit on PostgreSQL.
+
+    Without the per-key advisory lock, simultaneous transactions miss each
+    other's uncommitted inserts (READ COMMITTED) and all admit -- exceeding the
+    limit. The lock serializes them so admission is exact. SQLite serializes
+    writers already and uses a per-connection :memory: DB, so this is skipped
+    there.
+    """
+    from django.db import connections
+
+    from django_smart_ratelimit.backends.database import DatabaseBackend
+
+    backend = DatabaseBackend(algorithm="sliding_window")
+    assert backend._algorithm == "sliding_window"
+
+    n, limit, period = 30, 10, 60
+    key = "v410:concurrency"
+    barrier = threading.Barrier(n)
+
+    def worker(_i):
+        try:
+            barrier.wait(timeout=20)  # release all threads together
+            return backend.incr(key, period)
+        finally:
+            connections.close_all()  # each thread used its own connection
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        counts = list(pool.map(worker, range(n)))
+
+    admitted = sum(1 for c in counts if c is not None and c <= limit)
+    assert admitted == limit, f"expected exactly {limit} admitted, got {admitted}"
+
+
+# ---------------------------------------------------------------------------
+# Database backend row locking (PostgreSQL)
+# ---------------------------------------------------------------------------
+
+
+POSTGRES_AVAILABLE = os.environ.get("DATABASE_URL", "").startswith("postgres")
+
+
+@pytest.fixture
+def database_backend():
+    """Create a DatabaseBackend for testing."""
+    from django_smart_ratelimit.backends.database import DatabaseBackend
+
+    backend = DatabaseBackend(
+        algorithm="fixed_window",
+        enable_background_cleanup=False,
+        enable_circuit_breaker=False,
+    )
+    yield backend
+    backend.clear_all()
+    backend.shutdown()
+
+
+@pytest.mark.skipif(not POSTGRES_AVAILABLE, reason="PostgreSQL not configured")
+@pytest.mark.django_db(transaction=True)
+class TestPostgreSQLIntegration:
+    """Integration tests specific to PostgreSQL.
+
+    These tests require PostgreSQL to be available and configured
+    via the DATABASE_URL environment variable.
+    """
+
+    def test_postgres_concurrent_access(self, database_backend):
+        """Test concurrent access with PostgreSQL row locking."""
+        import threading
+
+        key = "postgres:concurrent:1"
+        results = []
+        lock = threading.Lock()
+
+        def increment():
+            for _ in range(10):
+                count = database_backend.incr(key, 60)
+                with lock:
+                    results.append(count)
+
+        threads = [threading.Thread(target=increment) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        # With proper locking, we should have exactly 50 increments
+        assert database_backend.get_count(key, 60) == 50
+
+    def test_postgres_select_for_update(self, database_backend):
+        """Test that SELECT FOR UPDATE works correctly."""
+        key = "postgres:lock:1"
+
+        # Multiple rapid requests should not lose counts
+        for _ in range(100):
+            database_backend.incr(key, 60)
+
+        assert database_backend.get_count(key, 60) == 100

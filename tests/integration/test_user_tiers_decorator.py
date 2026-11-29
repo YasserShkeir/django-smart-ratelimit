@@ -1,4 +1,4 @@
-"""Phase 3 completion (v4.6.0): decorator-level tiers/overrides + helpers.
+"""Decorator-level tiers and overrides, and their helpers.
 
 Covers the `@rate_limit` decorator honoring `RATELIMIT_USE_USER_TIERS` (so the
 decorator reaches parity with the middleware), the `tier_key` key function, and

@@ -1,15 +1,12 @@
-"""v4.7.0 polish: top-level re-exports + async-native Redis leaky bucket."""
-
-import time
-
-import pytest
+"""The package's public import surface: top-level re-exports and __all__."""
 
 # ---------------------------------------------------------------------------
-# Discoverability: v4.x feature symbols are re-exported at the package top level
+# Top-level re-exports: the feature helpers (rules, tiers, analytics, geo,
+# tenants, GraphQL, StatsD) import from the package root.
 # ---------------------------------------------------------------------------
 
 
-def test_v4x_features_are_top_level_exports():
+def test_feature_helpers_are_top_level_exports():
     import django_smart_ratelimit as d
 
     expected = [
@@ -68,26 +65,3 @@ def test_no_dangling_all_names():
 
     dangling = [n for n in d.__all__ if not hasattr(d, n)]
     assert dangling == [], f"__all__ lists names that don't resolve: {dangling}"
-
-
-# ---------------------------------------------------------------------------
-# Async-native Redis leaky bucket
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_async_redis_leaky_bucket_atomic():
-    from django_smart_ratelimit.backends.redis_backend import AsyncRedisBackend
-
-    backend = AsyncRedisBackend()
-    key = "albtest:v470:%d" % int(time.time() * 1000)
-    # capacity 4, negligible leak during the test -> exactly 4 admitted.
-    decisions = []
-    for _ in range(6):
-        allowed, meta = await backend.aleaky_bucket_check(key, 4, 0.0001, 1)
-        decisions.append(allowed)
-    assert decisions == [True, True, True, True, False, False]
-
-    info = await backend.aleaky_bucket_info(key, 4, 0.0001)
-    assert info["bucket_level"] > 3.0  # near full, read-only (no mutation)
-    assert info["space_remaining"] < 1.0

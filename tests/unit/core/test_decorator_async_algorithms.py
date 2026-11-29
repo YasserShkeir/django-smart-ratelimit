@@ -1,4 +1,4 @@
-"""Tests for async decorator algorithm dispatch (v3.1.0).
+"""Tests for async decorator algorithm dispatch.
 
 token_bucket (and leaky_bucket on backends with native support) are now honored
 on async views, instead of silently degrading to window counting.

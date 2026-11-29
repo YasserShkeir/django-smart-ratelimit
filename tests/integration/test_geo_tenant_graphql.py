@@ -1,4 +1,4 @@
-"""Tests for Phase 5.4-5.6: geographic, multi-tenant, and GraphQL rate limiting.
+"""Tests for geographic, multi-tenant, and GraphQL rate limiting.
 
 External providers (geoip2 / graphene / strawberry) are optional and not required
 here: geo uses a fake provider, GraphQL uses a duck-typed info/next.

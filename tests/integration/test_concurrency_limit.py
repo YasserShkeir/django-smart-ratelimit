@@ -1,4 +1,4 @@
-"""Tests for concurrency (in-flight) limiting (roadmap #76).
+"""Tests for concurrency (in-flight) limiting.
 
 Backend semaphore tests run on memory always and on Redis when reachable. The
 decorator tests use the in-process memory backend with real threads so several

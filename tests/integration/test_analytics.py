@@ -1,4 +1,4 @@
-"""Tests for the Phase 4 analytics feature.
+"""Tests for analytics: recorded events, aggregations and alerting.
 
 Covers RateLimitEvent recording (middleware), the analytics aggregations, the
 staff-gated dashboard view, the CSV export, and event cleanup.
@@ -10,16 +10,26 @@ import pytest
 
 from django.contrib import admin
 from django.contrib.auth.models import User
+from django.core import mail
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
 
 import django_smart_ratelimit.admin  # noqa: F401
 from django_smart_ratelimit import analytics
+from django_smart_ratelimit.analytics import (
+    find_alertable_offenders,
+    get_offender_detail,
+    send_offender_alerts,
+)
 from django_smart_ratelimit.backends import clear_backend_cache
 from django_smart_ratelimit.middleware import RateLimitMiddleware
 from django_smart_ratelimit.models import RateLimitEvent
-from django_smart_ratelimit.views import RateLimitDashboardView, offenders_csv_view
+from django_smart_ratelimit.views import (
+    RateLimitDashboardView,
+    offender_detail_view,
+    offenders_csv_view,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -187,3 +197,119 @@ def test_event_admin_registered_read_only():
     event_admin = admin.site._registry[RateLimitEvent]
     assert event_admin.has_add_permission(None) is False
     assert event_admin.has_change_permission(None) is False
+
+
+# ---------------------------------------------------------------------------
+# Offender detail and threshold alerting
+# ---------------------------------------------------------------------------
+
+
+def _staff_req(path="/x", **params):
+    request = RequestFactory().get(path, params)
+    # A real User instance is always is_authenticated == True (read-only property).
+    request.user = User(username="staff", is_staff=True)
+    return request
+
+
+def _make_events(key, blocked, allowed=0, path="/api"):
+    from django_smart_ratelimit.models import RateLimitEvent
+
+    for _ in range(blocked):
+        RateLimitEvent.objects.create(
+            key=key, path=path, method="GET", allowed=False, count=11, limit=10
+        )
+    for _ in range(allowed):
+        RateLimitEvent.objects.create(
+            key=key, path=path, method="GET", allowed=True, count=1, limit=10
+        )
+
+
+@pytest.mark.django_db
+def test_get_offender_detail():
+    _make_events("ip:9.9.9.9", blocked=5, allowed=3, path="/login")
+    detail = get_offender_detail("ip:9.9.9.9", days=7)
+    assert detail["blocked"] == 5
+    assert detail["allowed"] == 3
+    assert detail["total"] == 8
+    assert round(detail["block_rate"], 3) == round(5 / 8, 3)
+    assert detail["by_path"][0]["path"] == "/login"
+    assert detail["first_seen"] is not None
+    assert len(detail["recent_events"]) == 8
+
+
+@pytest.mark.django_db
+def test_find_alertable_offenders_threshold():
+    _make_events("ip:1.1.1.1", blocked=10)
+    _make_events("ip:2.2.2.2", blocked=3)
+    alertable = find_alertable_offenders(threshold=5, days=1)
+    keys = {row["key"] for row in alertable}
+    assert "ip:1.1.1.1" in keys
+    assert "ip:2.2.2.2" not in keys
+
+
+@pytest.mark.django_db
+def test_send_offender_alerts_disabled_without_threshold():
+    _make_events("ip:3.3.3.3", blocked=10)
+    result = send_offender_alerts(threshold=None, days=1)
+    assert result["enabled"] is False
+
+
+@pytest.mark.django_db
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="alerts@example.com",
+    RATELIMIT_ALERT_EMAILS=["ops@example.com"],
+)
+def test_send_offender_alerts_email():
+    _make_events("ip:4.4.4.4", blocked=20)
+    result = send_offender_alerts(threshold=5, days=1)
+    assert result["enabled"] is True
+    assert result["channels"]["email"]["sent"] is True
+    assert len(mail.outbox) == 1
+    assert "ip:4.4.4.4" in mail.outbox[0].body
+
+
+@pytest.mark.django_db
+def test_send_offender_alerts_webhook(monkeypatch):
+    _make_events("ip:5.5.5.5", blocked=8)
+    sent = {}
+
+    def fake_urlopen(req, timeout=None):
+        sent["url"] = req.full_url
+        sent["body"] = req.data
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    result = send_offender_alerts(
+        threshold=5, days=1, webhook_url="https://hooks.example.com/x"
+    )
+    assert result["channels"]["webhook"]["sent"] is True
+    assert sent["url"] == "https://hooks.example.com/x"
+    assert b"ip:5.5.5.5" in sent["body"]
+
+
+@pytest.mark.django_db
+def test_offender_detail_view_staff_only():
+    _make_events("ip:6.6.6.6", blocked=4)
+    # Authenticated but NOT staff -> 403
+    non_staff = RequestFactory().get("/", {"key": "ip:6.6.6.6"})
+    non_staff.user = User(username="plainuser")  # is_staff defaults to False
+    assert offender_detail_view(non_staff).status_code == 403
+    # Staff -> 200 JSON with the detail
+    resp = offender_detail_view(_staff_req(key="ip:6.6.6.6"))
+    assert resp.status_code == 200
+    import json
+
+    data = json.loads(resp.content)
+    assert data["key"] == "ip:6.6.6.6"
+    assert data["blocked"] == 4
+    # Missing key -> 400
+    assert offender_detail_view(_staff_req()).status_code == 400
