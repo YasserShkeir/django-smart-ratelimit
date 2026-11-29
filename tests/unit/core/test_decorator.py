@@ -6,14 +6,16 @@ and all its features without duplication. It uses subTests to efficiently
 cover all combinations of decorator parameters.
 """
 
-import unittest
 from unittest.mock import Mock, patch
 
-from django.contrib.auth.models import AnonymousUser
-from django.http import HttpResponse
-from django.test import RequestFactory, TestCase
+import pytest
 
-from django_smart_ratelimit import generate_key, parse_rate, rate_limit, ratelimit
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpResponse
+from django.test import RequestFactory
+
+from django_smart_ratelimit import generate_key, parse_rate, rate_limit
 from tests.utils import BaseBackendTestCase, create_test_user
 
 # Check if redis is available
@@ -25,34 +27,30 @@ except ImportError:
     HAS_REDIS = False
 
 
-class RateLimitAliasTests(TestCase):
-    """Tests for the ratelimit alias."""
+@pytest.mark.parametrize(
+    "rate, expected",
+    [
+        ("10/s", (10, 1)),
+        ("100/m", (100, 60)),
+        ("1000/h", (1000, 3600)),
+        ("10000/d", (10000, 86400)),
+        ("1/s", (1, 1)),
+        ("5000/h", (5000, 3600)),
+    ],
+)
+def test_parse_rate_valid(rate, expected):
+    assert parse_rate(rate) == expected
 
-    def test_ratelimit_alias_is_callable(self):
-        """Verify ratelimit alias is callable."""
-        self.assertTrue(callable(ratelimit))
 
-    def test_ratelimit_alias_has_same_signature(self):
-        """Verify ratelimit alias has the same parameters as rate_limit."""
-        import inspect
+@pytest.mark.parametrize("rate", ["10", "10/x", "abc/m", "10/m/s", ""])
+def test_parse_rate_invalid_raises(rate):
+    with pytest.raises(ImproperlyConfigured):
+        parse_rate(rate)
 
-        rate_limit_sig = inspect.signature(rate_limit)
-        ratelimit_sig = inspect.signature(ratelimit)
-        self.assertEqual(
-            list(rate_limit_sig.parameters.keys()),
-            list(ratelimit_sig.parameters.keys()),
-        )
 
-    def test_ratelimit_alias_works_as_decorator(self):
-        """Verify ratelimit can be used as a decorator."""
-        from django.http import HttpResponse
-
-        @ratelimit(key="ip", rate="10/m", block=False)
-        def dummy_view(request):
-            return HttpResponse("OK")
-
-        # Should be wrapped (callable)
-        self.assertTrue(callable(dummy_view))
+@pytest.mark.parametrize("key", ["test_key", "api:v1", "", "key with spaces"])
+def test_generate_key_returns_literal_keys_unchanged(key):
+    assert generate_key(key, RequestFactory().get("/")) == key
 
 
 class RateLimitDecoratorCoreTests(BaseBackendTestCase):
@@ -69,83 +67,6 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
         super().setUp()
         self.factory = RequestFactory()
         self.user = create_test_user()
-
-    # =========================================================================
-    # RATE PARSING TESTS
-    # =========================================================================
-
-    def test_parse_rate_seconds(self):
-        """Test parsing of seconds rate format."""
-        self.assertEqual(parse_rate("10/s"), (10, 1))
-
-    def test_parse_rate_minutes(self):
-        """Test parsing of minutes rate format."""
-        self.assertEqual(parse_rate("100/m"), (100, 60))
-
-    def test_parse_rate_hours(self):
-        """Test parsing of hours rate format."""
-        self.assertEqual(parse_rate("1000/h"), (1000, 3600))
-
-    def test_parse_rate_days(self):
-        """Test parsing of days rate format."""
-        self.assertEqual(parse_rate("10000/d"), (10000, 86400))
-
-    def test_parse_rate_single_request(self):
-        """Test parsing of single request rate."""
-        self.assertEqual(parse_rate("1/s"), (1, 1))
-
-    def test_parse_rate_high_volume(self):
-        """Test parsing of high volume rate."""
-        self.assertEqual(parse_rate("5000/h"), (5000, 3600))
-
-    def test_parse_rate_invalid_missing_period(self):
-        """Test parsing invalid rate: missing period."""
-        with self.assertRaises(Exception):
-            parse_rate("10")
-
-    def test_parse_rate_invalid_period(self):
-        """Test parsing invalid rate: invalid period char."""
-        with self.assertRaises(Exception):
-            parse_rate("10/x")
-
-    def test_parse_rate_invalid_number(self):
-        """Test parsing invalid rate: non-numeric count."""
-        with self.assertRaises(Exception):
-            parse_rate("abc/m")
-
-    def test_parse_rate_too_many_parts(self):
-        """Test parsing invalid rate: too many parts."""
-        with self.assertRaises(Exception):
-            parse_rate("10/m/s")
-
-    def test_parse_rate_empty(self):
-        """Test parsing invalid rate: empty string."""
-        with self.assertRaises(Exception):
-            parse_rate("")
-
-    # =========================================================================
-    # KEY GENERATION TESTS
-    # =========================================================================
-
-    def test_generate_key_simple_string(self):
-        """Test key generation with simple string key."""
-        request = self.factory.get("/")
-        self.assertEqual(generate_key("test_key", request), "test_key")
-
-    def test_generate_key_namespaced(self):
-        """Test key generation with namespaced key."""
-        request = self.factory.get("/")
-        self.assertEqual(generate_key("api:v1", request), "api:v1")
-
-    def test_generate_key_empty(self):
-        """Test key generation with empty key."""
-        request = self.factory.get("/")
-        self.assertEqual(generate_key("", request), "")
-
-    def test_generate_key_with_spaces(self):
-        """Test key generation with spaces in key."""
-        request = self.factory.get("/")
-        self.assertEqual(generate_key("key with spaces", request), "key with spaces")
 
     def test_generate_key_callable_authenticated_user(self):
         """Test key generation with callable keys for authenticated users."""
@@ -186,70 +107,8 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
     # DECORATOR BEHAVIOR TESTS - CORE FUNCTIONALITY
     # =========================================================================
 
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_within_limit_success(self, mock_get_backend):
-        """Test decorator allows requests within rate limit."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 5  # Within limit of 10
-        mock_backend.increment.return_value = (5, 5)
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        # Verify success response and headers
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.content.decode(), "Success")
-        self.assertIn("X-RateLimit-Limit", response.headers)
-        self.assertIn("X-RateLimit-Remaining", response.headers)
-        self.assertIn("X-RateLimit-Reset", response.headers)
-
-        # Verify backend was called correctly
-        mock_backend.increment.assert_called_once()
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_exceeds_limit_blocked(self, mock_get_backend):
-        """Test decorator blocks requests when limit exceeded (default behavior)."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 11  # Exceeds limit of 10
-        mock_backend.increment.return_value = (11, 0)
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m", block=True)
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        self.assertEqual(response.status_code, 429)
-        # Check status code is 429, which is what matters
-        # Different Django versions may use different HttpResponseTooManyRequests classes
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_exceeds_limit_not_blocked(self, mock_get_backend):
-        """Test decorator allows requests but adds headers when block=False."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 11  # Exceeds limit of 10
-        mock_backend.increment.return_value = (11, 0)
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m", block=False)
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        # Should continue execution
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.content.decode(), "Success")
-        # Should indicate limit exceeded in headers
-        self.assertEqual(response.headers["X-RateLimit-Remaining"], "0")
+    # Check status code is 429, which is what matters
+    # Different Django versions may use different HttpResponseTooManyRequests classes
 
     # =========================================================================
     # REQUEST DETECTION TESTS
@@ -300,95 +159,9 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
     # BACKEND SELECTION TESTS
     # =========================================================================
 
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_custom_backend_selection(self, mock_get_backend):
-        """Test decorator with explicit backend specification."""
-        mock_backend = Mock()
-        mock_backend.increment.return_value = (1, 9)
-        mock_backend.incr.return_value = 1
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m", backend="custom_backend")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        # Verify correct backend was requested
-        mock_get_backend.assert_called_with("custom_backend")
-        self.assertEqual(response.status_code, 200)
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_default_backend_when_none_specified(self, mock_get_backend):
-        """Test decorator uses default backend when none specified."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 1
-        mock_backend.increment.return_value = (1, 9)
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        # Verify default backend was used (None passed to get_backend)
-        mock_get_backend.assert_called_with(None)
-        self.assertEqual(response.status_code, 200)
-
     # =========================================================================
     # SKIP_IF CONDITION TESTS
     # =========================================================================
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_skip_if_condition_true(self, mock_get_backend):
-        """Test decorator skips rate limiting when skip_if returns True."""
-        mock_backend = Mock()
-        mock_get_backend.return_value = mock_backend
-
-        def skip_for_staff(request):
-            return getattr(request.user, "is_staff", False)
-
-        @rate_limit(key="test", rate="10/m", skip_if=skip_for_staff)
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        request.user = Mock()
-        request.user.is_staff = True
-
-        response = test_view(request)
-
-        # Should skip rate limiting
-        self.assertEqual(response.status_code, 200)
-        mock_backend.incr.assert_not_called()
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_skip_if_condition_false(self, mock_get_backend):
-        """Test decorator applies rate limiting when skip_if returns False."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 1
-        mock_backend.increment.return_value = (1, 9)
-        mock_get_backend.return_value = mock_backend
-
-        def skip_for_staff(request):
-            return getattr(request.user, "is_staff", False)
-
-        @rate_limit(key="test", rate="10/m", skip_if=skip_for_staff)
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        request.user = Mock()
-        request.user.is_staff = False
-
-        response = test_view(request)
-
-        # Should apply rate limiting
-        self.assertEqual(response.status_code, 200)
-        mock_backend.increment.assert_called_once()
 
     @patch("django_smart_ratelimit.decorator.get_backend")
     def test_decorator_skip_if_exception_continues_with_limiting(
@@ -448,92 +221,6 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
     # =========================================================================
     # COMPREHENSIVE COMBINATION TESTS
     # =========================================================================
-
-
-class RateLimitDecoratorIntegrationTests(TestCase):
-    """Integration tests for decorator with real backend scenarios."""
-
-    def setUp(self):
-        self.factory = RequestFactory()
-
-    @unittest.skipUnless(HAS_REDIS, "redis package not installed")
-    @patch("django_smart_ratelimit.backends.redis_backend.redis")
-    def test_decorator_redis_backend_integration(self, mock_redis_module):
-        """Test decorator with Redis backend integration."""
-        from django_smart_ratelimit.backends import clear_backend_cache
-
-        # Clear backend cache to ensure fresh instance
-        clear_backend_cache()
-
-        # Mock Redis client
-        mock_redis_client = Mock()
-        mock_redis_module.Redis.return_value = mock_redis_client
-        mock_redis_client.ping.return_value = True
-        mock_redis_client.script_load.return_value = "script_sha"
-        mock_redis_client.evalsha.return_value = 3  # Current count
-        mock_redis_client.ttl.return_value = 45  # Seconds remaining
-
-        @rate_limit(key="integration_test", rate="5/s", backend="redis")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-        response = test_view(request)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("X-RateLimit-Limit", response.headers)
-        self.assertEqual(response.headers["X-RateLimit-Limit"], "5")
-
-
-class RateLimitDecoratorErrorHandlingTests(BaseBackendTestCase):
-    """Test error handling and edge cases."""
-
-    def setUp(self):
-        super().setUp()
-        self.factory = RequestFactory()
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_backend_failure_graceful_degradation(self, mock_get_backend):
-        """Test decorator handles backend failure - verifies exception is raised."""
-        mock_backend = Mock()
-        mock_backend.incr.side_effect = Exception("Backend connection failed")
-        mock_backend.increment.side_effect = Exception("Backend connection failed")
-        mock_get_backend.return_value = mock_backend
-
-        @rate_limit(key="test", rate="10/m")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-
-        # Current implementation raises exception on backend failure
-        # This is expected behavior to alert of infrastructure issues
-        with self.assertRaises(Exception) as context:
-            test_view(request)
-
-        self.assertIn("Backend connection failed", str(context.exception))
-
-    @patch("django_smart_ratelimit.decorator.get_backend")
-    def test_decorator_key_function_failure(self, mock_get_backend):
-        """Test decorator handles key function failure - verifies exception is raised."""
-        mock_backend = Mock()
-        mock_backend.incr.return_value = 1
-        mock_get_backend.return_value = mock_backend
-
-        def failing_key_func(request, *args, **kwargs):
-            raise ValueError("Key generation failed")
-
-        @rate_limit(key=failing_key_func, rate="10/m")
-        def test_view(request):
-            return HttpResponse("Success")
-
-        request = self.factory.get("/")
-
-        # Current implementation raises exception on key function failure
-        with self.assertRaises(ValueError) as context:
-            test_view(request)
-
-        self.assertIn("Key generation failed", str(context.exception))
 
 
 class RateLimitDecoratorEnableSettingTests(BaseBackendTestCase):

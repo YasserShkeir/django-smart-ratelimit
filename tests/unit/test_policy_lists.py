@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from django_smart_ratelimit.policy.lists import (
@@ -25,13 +27,6 @@ from django_smart_ratelimit.policy.lists import (
 
 class IPListTests(SimpleTestCase):
     """Test cases for IPList class."""
-
-    def test_iplist_ipv4_single_ip(self):
-        """Test IPList with single IPv4 address."""
-        ip_list = IPList(["192.168.1.100"])
-        self.assertTrue(ip_list.contains("192.168.1.100"))
-        self.assertFalse(ip_list.contains("192.168.1.101"))
-        self.assertFalse(ip_list.contains("10.0.0.1"))
 
     def test_iplist_ipv4_cidr(self):
         """Test IPList with IPv4 CIDR ranges."""
@@ -87,38 +82,6 @@ class IPListTests(SimpleTestCase):
         self.assertFalse(ip_list.contains("8.8.8.8"))
         self.assertFalse(ip_list.contains("2001:4860:4860::8888"))
 
-    def test_iplist_single_ip_promotion_ipv4(self):
-        """Test that single IPv4 addresses are promoted to /32."""
-        ip_list = IPList(["203.0.113.42"])
-        self.assertTrue(ip_list.contains("203.0.113.42"))
-        self.assertFalse(ip_list.contains("203.0.113.41"))
-        self.assertFalse(ip_list.contains("203.0.113.43"))
-
-    def test_iplist_single_ip_promotion_ipv6(self):
-        """Test that single IPv6 addresses are promoted to /128."""
-        ip_list = IPList(["2001:db8::42"])
-        self.assertTrue(ip_list.contains("2001:db8::42"))
-        self.assertFalse(ip_list.contains("2001:db8::41"))
-        self.assertFalse(ip_list.contains("2001:db8::43"))
-
-    def test_iplist_invalid_cidr_raises_valueerror(self):
-        """Test that invalid CIDR notation raises ValueError."""
-        with self.assertRaises(ValueError) as cm:
-            IPList(["invalid-cidr"])
-        self.assertIn("Invalid", str(cm.exception))
-
-    def test_iplist_invalid_ip_address_raises_valueerror(self):
-        """Test that invalid IP address raises ValueError."""
-        with self.assertRaises(ValueError) as cm:
-            IPList(["999.999.999.999"])
-        self.assertIn("Invalid", str(cm.exception))
-
-    def test_iplist_invalid_cidr_format_raises_valueerror(self):
-        """Test that invalid CIDR format raises ValueError."""
-        with self.assertRaises(ValueError) as cm:
-            IPList(["10.0.0.0/33"])  # Max is /32 for IPv4
-        self.assertIn("Invalid", str(cm.exception))
-
     def test_iplist_contains_invalid_ip(self):
         """Test contains() with invalid IP returns False."""
         ip_list = IPList(["10.0.0.0/8"])
@@ -131,6 +94,28 @@ class IPListTests(SimpleTestCase):
         ip_list = IPList([])
         self.assertFalse(ip_list.contains("10.0.0.1"))
         self.assertFalse(ip_list.contains("192.168.1.1"))
+
+
+@pytest.mark.parametrize(
+    "entry, inside, outside",
+    [
+        ("192.168.1.100", "192.168.1.100", ["192.168.1.101", "10.0.0.1"]),
+        ("203.0.113.42", "203.0.113.42", ["203.0.113.41", "203.0.113.43"]),
+        ("2001:db8::42", "2001:db8::42", ["2001:db8::41", "2001:db8::43"]),
+    ],
+)
+def test_iplist_single_ip_is_promoted_to_one_host_network(entry, inside, outside):
+    """A bare address matches itself only (/32 for IPv4, /128 for IPv6)."""
+    ip_list = IPList([entry])
+    assert ip_list.contains(inside)
+    for ip in outside:
+        assert not ip_list.contains(ip)
+
+
+@pytest.mark.parametrize("entry", ["invalid-cidr", "999.999.999.999", "10.0.0.0/33"])
+def test_iplist_invalid_entry_raises_valueerror(entry):
+    with pytest.raises(ValueError, match="Invalid"):
+        IPList([entry])
 
 
 class FileBackedIPListTests(SimpleTestCase):
@@ -526,42 +511,6 @@ class ExtractClientIPTests(SimpleTestCase):
         """Set up test fixtures."""
         self.factory = RequestFactory()
 
-    def test_extract_client_ip_remote_addr(self):
-        """Test extract_client_ip with REMOTE_ADDR."""
-        request = self.factory.get("/")
-        request.META["REMOTE_ADDR"] = "192.168.1.100"
-        ip = extract_client_ip(request)
-        self.assertEqual(ip, "192.168.1.100")
-
-    def test_extract_client_ip_x_forwarded_for(self):
-        """Test extract_client_ip respects X-Forwarded-For."""
-        request = self.factory.get("/")
-        request.META["HTTP_X_FORWARDED_FOR"] = "203.0.113.42"
-        ip = extract_client_ip(request)
-        self.assertEqual(ip, "203.0.113.42")
-
-    def test_extract_client_ip_x_forwarded_for_comma_separated(self):
-        """Test extract_client_ip handles comma-separated X-Forwarded-For."""
-        request = self.factory.get("/")
-        request.META["HTTP_X_FORWARDED_FOR"] = "203.0.113.42, 10.0.0.1, 192.168.1.1"
-        ip = extract_client_ip(request)
-        # Should use first IP
-        self.assertEqual(ip, "203.0.113.42")
-
-    def test_extract_client_ip_x_real_ip(self):
-        """Test extract_client_ip respects X-Real-IP."""
-        request = self.factory.get("/")
-        request.META["HTTP_X_REAL_IP"] = "203.0.113.42"
-        ip = extract_client_ip(request)
-        self.assertEqual(ip, "203.0.113.42")
-
-    def test_extract_client_ip_cloudflare(self):
-        """Test extract_client_ip respects Cloudflare IP header."""
-        request = self.factory.get("/")
-        request.META["HTTP_CF_CONNECTING_IP"] = "203.0.113.42"
-        ip = extract_client_ip(request)
-        self.assertEqual(ip, "203.0.113.42")
-
     def test_extract_client_ip_cloudflare_takes_precedence(self):
         """Test extract_client_ip prefers Cloudflare over other headers."""
         request = self.factory.get("/")
@@ -571,19 +520,33 @@ class ExtractClientIPTests(SimpleTestCase):
         ip = extract_client_ip(request)
         self.assertEqual(ip, "203.0.113.42")
 
-    def test_extract_client_ip_whitespace_stripped(self):
-        """Test extract_client_ip strips whitespace."""
-        request = self.factory.get("/")
-        request.META["HTTP_X_FORWARDED_FOR"] = "  203.0.113.42  "
-        ip = extract_client_ip(request)
-        self.assertEqual(ip, "203.0.113.42")
-
     def test_extract_client_ip_unknown_default(self):
         """Test extract_client_ip returns unknown when no IP found."""
         request = self.factory.get("/")
         request.META = {}
         ip = extract_client_ip(request)
         self.assertEqual(ip, "unknown")
+
+
+@pytest.mark.parametrize(
+    "meta, expected",
+    [
+        ({"REMOTE_ADDR": "192.168.1.100"}, "192.168.1.100"),
+        ({"HTTP_X_FORWARDED_FOR": "203.0.113.42"}, "203.0.113.42"),
+        # The first (client) address of a comma-separated chain.
+        (
+            {"HTTP_X_FORWARDED_FOR": "203.0.113.42, 10.0.0.1, 192.168.1.1"},
+            "203.0.113.42",
+        ),
+        ({"HTTP_X_REAL_IP": "203.0.113.42"}, "203.0.113.42"),
+        ({"HTTP_CF_CONNECTING_IP": "203.0.113.42"}, "203.0.113.42"),
+        ({"HTTP_X_FORWARDED_FOR": "  203.0.113.42  "}, "203.0.113.42"),
+    ],
+)
+def test_extract_client_ip_from_headers(meta, expected):
+    request = RequestFactory().get("/")
+    request.META.update(meta)
+    assert extract_client_ip(request) == expected
 
 
 class CheckListsTests(SimpleTestCase):
@@ -692,32 +655,6 @@ class FailClosedDenyListTests(SimpleTestCase):
         self.assertEqual(len(deny_list.networks), 0)
 
     @override_settings(RATELIMIT_POLICY_FAIL_CLOSED=True)
-    def test_fail_closed_denies_when_initial_load_failed(self):
-        """When fail-closed is on and the deny source never loaded, deny."""
-        path = "/tmp/nonexistent_deny_" + str(time.time()) + ".txt"
-        deny_list = FileBackedIPList(path)
-        should_skip, reason = check_lists(self._request(), deny_list=deny_list)
-        self.assertFalse(should_skip)
-        self.assertEqual(reason, "deny_list")
-
-    @override_settings(RATELIMIT_POLICY_FAIL_CLOSED=False)
-    def test_fail_open_allows_when_initial_load_failed(self):
-        """Default (fail-open): an unloaded deny source allows everyone."""
-        path = "/tmp/nonexistent_deny_" + str(time.time()) + ".txt"
-        deny_list = FileBackedIPList(path)
-        should_skip, reason = check_lists(self._request(), deny_list=deny_list)
-        self.assertFalse(should_skip)
-        self.assertEqual(reason, "")
-
-    def test_fail_closed_default_is_fail_open(self):
-        """With no setting configured, behavior is fail-open (backward compat)."""
-        path = "/tmp/nonexistent_deny_" + str(time.time()) + ".txt"
-        deny_list = FileBackedIPList(path)
-        should_skip, reason = check_lists(self._request(), deny_list=deny_list)
-        self.assertFalse(should_skip)
-        self.assertEqual(reason, "")
-
-    @override_settings(RATELIMIT_POLICY_FAIL_CLOSED=True)
     def test_fail_closed_not_triggered_for_loaded_deny_list(self):
         """A successfully-loaded deny list is unaffected by fail-closed."""
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -801,6 +738,30 @@ class FailClosedDenyListTests(SimpleTestCase):
         finally:
             if Path(path).exists():
                 Path(path).unlink()
+
+
+@pytest.mark.parametrize(
+    "fail_closed, expected_reason",
+    [
+        (True, "deny_list"),  # fail-closed: an unloaded deny source denies
+        (False, ""),  # fail-open: it allows everyone
+        (None, ""),  # unset: fail-open, the backward-compatible default
+    ],
+)
+def test_unloaded_deny_list_honours_fail_closed(
+    settings, tmp_path, fail_closed, expected_reason
+):
+    if fail_closed is None:
+        if hasattr(settings, "RATELIMIT_POLICY_FAIL_CLOSED"):
+            del settings.RATELIMIT_POLICY_FAIL_CLOSED
+    else:
+        settings.RATELIMIT_POLICY_FAIL_CLOSED = fail_closed
+    deny_list = FileBackedIPList(str(tmp_path / "missing_deny.txt"))
+    request = RequestFactory().get("/")
+    request.META["REMOTE_ADDR"] = "8.8.8.8"
+    should_skip, reason = check_lists(request, deny_list=deny_list)
+    assert should_skip is False
+    assert reason == expected_reason
 
 
 class URLBackedIPListHardeningTests(SimpleTestCase):
