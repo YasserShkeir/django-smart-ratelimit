@@ -49,7 +49,7 @@ def get_user_key(request: HttpRequest) -> str:
     Returns:
         User ID string formatted as 'user:{id}' or falls back to IP
     """
-    if hasattr(request, "user") and request.user.is_authenticated:
+    if getattr(getattr(request, "user", None), "is_authenticated", False):
         user_id = getattr(request.user, "id", None)
         return f"user:{user_id}" if user_id else get_ip_key(request)
     else:
@@ -177,7 +177,7 @@ def user_role_key(request: HttpRequest) -> str:
     Returns:
         Rate limiting key string with role information
     """
-    if hasattr(request, "user") and request.user.is_authenticated:
+    if getattr(getattr(request, "user", None), "is_authenticated", False):
         role = "staff" if getattr(request.user, "is_staff", False) else "user"
         return f"{getattr(request.user, 'id', None)}:{role}"
     return get_ip_key(request)
@@ -222,7 +222,7 @@ def get_tenant_key(request: HttpRequest, tenant_field: str = "tenant_id") -> str
     # authenticated user rate-limit as -- and exhaust the bucket of -- any
     # tenant they name (?tenant_id=victim), and lets them sidestep their own
     # limit by varying the value. Resolve the user's tenant first.
-    if hasattr(request, "user") and request.user.is_authenticated:
+    if getattr(getattr(request, "user", None), "is_authenticated", False):
         tenant_id = getattr(request.user, tenant_field, None)
 
     # Fall back to a (typically proxy-set) header, then a query parameter, only
@@ -257,10 +257,8 @@ def composite_key(request: HttpRequest, strategies: Optional[List[str]] = None) 
         strategies = ["user", "ip"]
 
     for strategy in strategies:
-        if (
-            strategy == "user"
-            and hasattr(request, "user")
-            and request.user.is_authenticated
+        if strategy == "user" and getattr(
+            getattr(request, "user", None), "is_authenticated", False
         ):
             return f"user:{getattr(request.user, 'id', None)}"
         elif strategy == "ip":
@@ -389,7 +387,7 @@ def generate_key(
             return user_or_ip_key(request)
         elif key.startswith("user:") and hasattr(request, "user"):
             # Handle user-based templates like "user:{user.id}"
-            if request.user.is_authenticated:
+            if getattr(request.user, "is_authenticated", False):
                 user_id = getattr(request.user, "id", None)
                 return f"user:{user_id}" if user_id else get_ip_key(request)
             else:

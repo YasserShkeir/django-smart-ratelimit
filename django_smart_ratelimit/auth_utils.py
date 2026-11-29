@@ -25,7 +25,7 @@ def is_authenticated_user(request: HttpRequest) -> bool:
     Returns:
         True if user is authenticated, False otherwise
     """
-    return hasattr(request, "user") and request.user.is_authenticated
+    return getattr(getattr(request, "user", None), "is_authenticated", False)
 
 
 def _get_user_info(request: HttpRequest) -> Optional[Dict[str, Any]]:

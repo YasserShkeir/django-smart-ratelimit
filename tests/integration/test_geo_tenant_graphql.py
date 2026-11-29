@@ -71,7 +71,8 @@ def test_rate_for_country():
 # ---------------------------------------------------------------------------
 
 
-def test_extract_tenant_sources():
+def test_extract_tenant_sources(settings):
+    settings.ALLOWED_HOSTS = [".example.com"]  # the subdomain comes from get_host()
     assert tenants.extract_tenant(_req(headers={"X-Tenant-ID": "acme"})) == "acme"
     assert tenants.extract_tenant(_req(host="sub.example.com")) == "sub"
     assert tenants.extract_tenant(_req(host="example.com")) is None  # no subdomain
@@ -161,3 +162,44 @@ def test_graphene_middleware_ignores_nested_resolvers():
 
 def test_tenant_and_geo_admin_registered():
     assert admin.site.is_registered(TenantQuota)
+
+
+# ---------------------------------------------------------------------------
+# Tenant resolution trusts the user over the client (audit F5)
+# ---------------------------------------------------------------------------
+
+
+class _TenantUser:
+    is_authenticated = True
+    tenant_id = "own"
+
+
+def test_authenticated_user_tenant_wins_over_the_header():
+    """The client's X-Tenant-ID came first, so a signed-in user could spend
+    another tenant's quota (or escape their own) by naming it.
+    """
+    request = _req(headers={"X-Tenant-ID": "victim"})
+    request.user = _TenantUser()
+    assert tenants.extract_tenant(request) == "own"
+    assert tenants.tenant_key(request) == "tenant:own"
+
+
+def test_header_still_names_the_tenant_without_a_user_tenant():
+    """The header keeps working for anonymous requests, as documented."""
+    request = _req(headers={"X-Tenant-ID": "acme"})
+    request.user = _Anon()
+    assert tenants.extract_tenant(request) == "acme"
+
+
+@pytest.mark.parametrize("host", ["10.0.0.1", "10.0.0.1:8000", "[2001:db8::1]:443"])
+def test_an_ip_host_is_not_a_subdomain(host, settings):
+    """Host: 10.0.0.1 resolved to tenant "10"."""
+    settings.ALLOWED_HOSTS = ["*"]
+    assert tenants.extract_tenant(_req(host=host)) is None
+
+
+def test_subdomain_comes_from_the_validated_host(settings):
+    """The raw Host header was used, bypassing ALLOWED_HOSTS."""
+    settings.ALLOWED_HOSTS = [".example.com"]
+    assert tenants.extract_tenant(_req(host="acme.example.com:8080")) == "acme"
+    assert tenants.extract_tenant(_req(host="victim.attacker.test")) is None

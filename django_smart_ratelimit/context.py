@@ -38,7 +38,7 @@ class RateLimitContext:
     @property
     def user_id(self) -> Optional[str]:
         """Get user ID if authenticated."""
-        if hasattr(self.request, "user") and self.request.user.is_authenticated:
+        if getattr(getattr(self.request, "user", None), "is_authenticated", False):
             return str(self.request.user.pk)
         return None
 

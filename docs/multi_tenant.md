@@ -22,11 +22,15 @@ source matches. Sources are tried in this fixed order, and the first match wins:
 1. **`request.tenant`** — the model instance django-tenants attaches to the
    request. Its `schema_name` is used, falling back to its `pk`, then its
    `str()`.
-2. **`X-Tenant-ID` header** — read from `request.headers`.
-3. **`request.user.tenant_id`** — only for authenticated users, when the user
-   model carries a `tenant_id` attribute.
-4. **Host subdomain** — the first label of the Host header when it has at least
-   three labels (`acme.example.com` -> `acme`). The port is stripped first.
+2. **`request.user.tenant_id`** — only for authenticated users, when the user
+   model carries a `tenant_id` attribute. It comes before the header so a
+   signed-in user cannot name another tenant (up to 4.12 the header won).
+3. **`X-Tenant-ID` header** — read from `request.headers`. Any client can send
+   it, so for anonymous traffic set or strip it at your proxy.
+4. **Host subdomain** — the first label of the host when it has at least
+   three labels (`acme.example.com` -> `acme`). The host comes from
+   `request.get_host()`, so it must be in `ALLOWED_HOSTS`; the port is
+   stripped, and an IP address is never treated as a subdomain.
 
 ```python
 from django_smart_ratelimit import tenants

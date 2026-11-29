@@ -517,11 +517,11 @@ def debug_ratelimit_status(request: HttpRequest) -> Dict[str, Any]:
         "request_path": request.path,
         "request_method": request.method,
         "user_authenticated": (
-            request.user.is_authenticated if hasattr(request, "user") else False
+            getattr(getattr(request, "user", None), "is_authenticated", False)
         ),
         "user_id": (
             getattr(request.user, "id", None)
-            if hasattr(request, "user") and request.user.is_authenticated
+            if getattr(getattr(request, "user", None), "is_authenticated", False)
             else None
         ),
         "remote_addr": request.META.get("REMOTE_ADDR"),

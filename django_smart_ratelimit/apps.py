@@ -25,6 +25,9 @@ class DjangoSmartRatelimitConfig(AppConfig):
 
         setting_changed.connect(reload_settings)
 
+        # Registers the system checks (django_smart_ratelimit.W001).
+        from django_smart_ratelimit import checks  # noqa: F401
+
         # Wire dynamic-rule cache invalidation. Guarded so the app can
         # still load if models aren't ready in some startup paths.
         try:

@@ -390,7 +390,7 @@ class RateLimitOptimizer:
             request.META.get("REMOTE_ADDR", ""),
             str(
                 getattr(request.user, "id", None)
-                if hasattr(request, "user") and request.user.is_authenticated
+                if getattr(getattr(request, "user", None), "is_authenticated", False)
                 else "anonymous"
             ),
         ]
