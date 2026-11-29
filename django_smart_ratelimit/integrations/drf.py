@@ -31,9 +31,10 @@ Example:
         }
 """
 
+import inspect  # noqa: F401  (importable from here in 4.12)
 import logging
 import time
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple  # noqa: F401  (Dict: 4.12 import path)
 
 from django.http import HttpRequest
 

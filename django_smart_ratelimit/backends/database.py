@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional, Tuple, cast
 
 # The base of DatabaseError *and* InterfaceError ("connection already closed"),
 # which is not a DatabaseError and used to escape the fail-open handling.
+from django.db import DatabaseError  # noqa: F401  (importable from here in 4.12)
 from django.db import Error as DBError
 from django.db import connection, transaction
 from django.db.models import F
