@@ -640,6 +640,7 @@ def rate_limit(
                         type(backend_instance).__name__,
                     )
 
+                check_started = time.perf_counter()
                 try:
                     if use_bucket:
                         try:
@@ -690,6 +691,7 @@ def rate_limit(
                     is_allowed = True
                     remaining = limit
 
+                check_duration = time.perf_counter() - check_started
                 # Apply shadow mode
                 decision = handle_shadow_decision(
                     allowed=is_allowed,
@@ -701,6 +703,7 @@ def rate_limit(
                     algorithm=_algorithm or "sliding_window",
                     backend=type(backend_instance).__name__,
                     cost=request_cost,
+                    duration_ms=check_duration * 1000,
                 )
 
                 _attach_request_context(
@@ -711,6 +714,7 @@ def rate_limit(
                     limit=limit,
                     remaining=remaining,
                     algorithm=_algorithm or "sliding_window",
+                    check_duration=check_duration,
                 )
 
                 if not decision.allow:
@@ -996,6 +1000,7 @@ def _attach_request_context(
     limit: int = 0,
     remaining: int = 0,
     algorithm: str = "sliding_window",
+    check_duration: float = 0.0,
 ) -> None:
     """Attach a RateLimitContext to ``request.ratelimit``.
 
@@ -1017,6 +1022,7 @@ def _attach_request_context(
             allowed=allowed,
             backend_name=getattr(backend_instance, "name", None)
             or type(backend_instance).__name__,
+            check_duration=check_duration,
         )
     except Exception:  # pragma: no cover - must never break rate limiting
         pass  # nosec B110 - attaching observability context must never raise
@@ -1044,6 +1050,7 @@ def _handle_token_bucket_algorithm(
     exception the view raises propagates instead of being taken for a limiter
     failure (which used to run the view a second time).
     """
+    check_started = time.perf_counter()
     try:
         algorithm_instance = TokenBucketAlgorithm(algorithm_config)
         # Token bucket natively supports cost via its ``tokens_requested`` arg.
@@ -1069,6 +1076,7 @@ def _handle_token_bucket_algorithm(
             algorithm="token_bucket",
             backend=type(backend_instance).__name__,
             cost=cost,
+            duration_ms=(time.perf_counter() - check_started) * 1000,
         )
         is_allowed = decision.allow
         _attach_request_context(
@@ -1079,6 +1087,7 @@ def _handle_token_bucket_algorithm(
             limit=limit,
             remaining=int(metadata.get("tokens_remaining", 0)) if metadata else 0,
             algorithm="token_bucket",
+            check_duration=time.perf_counter() - check_started,
         )
 
         if not is_allowed and block:
@@ -1153,6 +1162,7 @@ def _handle_leaky_bucket_algorithm(
     others use :class:`LeakyBucketAlgorithm`'s generic fallback. As there, the
     view runs once, outside the ``try`` that guards the limiter.
     """
+    check_started = time.perf_counter()
     try:
         algorithm_instance = LeakyBucketAlgorithm(algorithm_config)
         # Leaky bucket takes per-request weight via its ``request_cost`` kwarg.
@@ -1173,6 +1183,7 @@ def _handle_leaky_bucket_algorithm(
             algorithm="leaky_bucket",
             backend=type(backend_instance).__name__,
             cost=cost,
+            duration_ms=(time.perf_counter() - check_started) * 1000,
         )
         is_allowed = decision.allow
         _attach_request_context(
@@ -1183,6 +1194,7 @@ def _handle_leaky_bucket_algorithm(
             limit=limit,
             remaining=remaining,
             algorithm="leaky_bucket",
+            check_duration=time.perf_counter() - check_started,
         )
 
         reset_time = _get_reset_time(backend_instance, limit_key, period)
@@ -1344,6 +1356,7 @@ def _handle_standard_rate_limiting(
         algorithm=getattr(backend_instance, "_algorithm", "sliding_window"),
         backend=type(backend_instance).__name__,
         cost=cost,
+        duration_ms=ctx.check_duration * 1000,
     )
     ctx.allowed = decision.allow
     if decision.shadowed:

@@ -151,7 +151,10 @@ class StatsDMetrics:
         client = self._client
         if not self._enabled or client is None:
             return
-        state_map = {"closed": 0, "half-open": 1, "open": 2}
+        # CircuitBreakerState.HALF_OPEN's value is "half_open"; only the
+        # spelling "half-open" was mapped, so half-open exported as closed.
+        state = str(getattr(state, "value", state))
+        state_map = {"closed": 0, "half_open": 1, "half-open": 1, "open": 2}
         client.gauge(
             "circuit_breaker_state", state_map.get(state, 0), {"backend": backend}
         )

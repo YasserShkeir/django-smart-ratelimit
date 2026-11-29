@@ -276,6 +276,41 @@ def apply_policy_lists(
     return POLICY_CONTINUE
 
 
+def attach_request_context(
+    request: Any,
+    *,
+    key: str,
+    allowed: bool,
+    backend_name: str,
+    limit: int = 0,
+    remaining: int = 0,
+    algorithm: str = "sliding_window",
+    check_duration: float = 0.0,
+) -> None:
+    """Attach a ``RateLimitContext`` to ``request.ratelimit``.
+
+    ``PrometheusMetricsMiddleware`` (and user code) reads it. A DRF ``Request``
+    is unwrapped so the context lands on the Django request that the
+    middleware sees. Never raises.
+    """
+    from .context import RateLimitContext
+
+    target = getattr(request, "_request", request)
+    try:
+        target.ratelimit = RateLimitContext(
+            request=target,
+            key=key,
+            limit=limit,
+            remaining=remaining,
+            algorithm=algorithm,
+            allowed=allowed,
+            backend_name=backend_name,
+            check_duration=check_duration,
+        )
+    except Exception:  # pragma: no cover  # nosec B110
+        pass  # observability must never break rate limiting
+
+
 @dataclass
 class ShadowDecision:
     """Outcome after optionally applying shadow mode."""
@@ -299,6 +334,7 @@ def handle_shadow_decision(
     algorithm: str,
     backend: str,
     cost: int = 1,
+    duration_ms: float = 0.0,
 ) -> ShadowDecision:
     """Apply shadow mode to an underlying decision.
 
@@ -319,6 +355,7 @@ def handle_shadow_decision(
             allowed=allowed,
             shadow=shadow,
             cost=cost,
+            duration_ms=duration_ms,
         )
     except Exception:  # pragma: no cover  # nosec B110
         # Observability must never break rate-limit enforcement.

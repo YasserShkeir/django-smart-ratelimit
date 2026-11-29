@@ -103,6 +103,19 @@ RATELIMIT_CIRCUIT_BREAKER_REDIS_URL = "redis://localhost:6379/0"
 When the storage is set to `"redis"` but no usable Redis URL/client is
 available, the breaker logs a warning and falls back to in-memory state.
 
+How a probe ends decides what happens next:
+
+- An exception that matches `expected_exception` is a failure: the breaker
+  opens again, and each failed probe multiplies the wait by
+  `exponential_backoff_multiplier`, up to `exponential_backoff_max` but never
+  below `recovery_timeout`.
+- Any other exception, or a cancelled coroutine, is not a failure: the probe
+  slot is freed for the next call.
+- A probe that never reports back (its worker died) holds HALF_OPEN for at
+  most `recovery_timeout`; then another probe is let through.
+
+`@circuit_breaker` works on `async def` functions too.
+
 ### Known Limitations
 
 - **Circuit Breaker Persistence**: Backend breakers, and decorator breakers with the default `"memory"` storage, reset when the process restarts, and in a multi-worker environment (e.g., Gunicorn/uWSGI) each worker keeps its own state. `RATELIMIT_CIRCUIT_BREAKER_STORAGE = "redis"` shares state across processes for decorator breakers only.

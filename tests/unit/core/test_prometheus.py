@@ -163,6 +163,23 @@ class TestPrometheusMetrics(TestCase):
         output = metrics.generate_metrics()
         assert "test_rl_circuit_breaker_state" in output
 
+    def test_half_open_state_exports_as_one(self):
+        """The state value is "half_open"; only "half-open" was mapped, so a
+        half-open breaker exported as closed (0).
+        """
+        from django_smart_ratelimit.circuit_breaker import CircuitBreakerState
+
+        metrics = PrometheusMetrics()
+        metrics._initialize(prefix="test_rl")
+        metrics.set_circuit_breaker_state("redis", "half_open")
+        metrics.set_circuit_breaker_state("memory", CircuitBreakerState.HALF_OPEN)
+        values = {
+            line.split("{", 1)[1].split("}", 1)[0]: float(line.rsplit(" ", 1)[1])
+            for line in metrics.generate_metrics().splitlines()
+            if line.startswith("test_rl_circuit_breaker_state{")
+        }
+        assert values == {'backend="redis"': 1.0, 'backend="memory"': 1.0}
+
     def test_set_active_keys(self):
         metrics = PrometheusMetrics()
         metrics._initialize(prefix="test_rl")

@@ -95,6 +95,31 @@ the package and its pytest plugin stays silent.
   to integers, so a refill rate below 1/s came back as 0 and sub-second waits
   as 0, which skewed `Retry-After`. The scripts now return them scaled by
   1000, as the leaky-bucket script already did; stored buckets are unchanged.
+- **A circuit breaker could stay half-open for good.** A probe that raised
+  an exception outside `expected_exception`, or was cancelled, reported
+  nothing and kept its slot, so every later call got `CircuitBreakerError`.
+  Such a probe now frees the slot, and a half-open breaker whose probe never
+  reports back admits a new one after `recovery_timeout`.
+- **Circuit breaker backoff jumped to the maximum on the first trip.** Calls
+  still in flight when the breaker opened counted as more failures (threshold
+  5 with 10 concurrent failures gave 32 times `recovery_timeout`, capped at
+  300 s). Failures reported while the breaker is open are no longer counted,
+  so the exponent is the number of failed probes; the wait is also never
+  shorter than `recovery_timeout`.
+- **`@circuit_breaker` on an `async def` recorded every call as a success**
+  (the coroutine was returned unawaited), so it never opened. It now awaits
+  the call; the wrapper also keeps the function's metadata (`functools.wraps`).
+- **OpenTelemetry `ratelimit.check.duration_ms` was always 0.** The decorator,
+  middleware and DRF throttle now report how long the check took.
+- **Half-open breakers exported as closed** in Prometheus and StatsD (the map
+  had `"half-open"`, the state is `"half_open"`); both spellings and the
+  `CircuitBreakerState` enum now export 1.
+- **`PrometheusMetricsMiddleware` did not count middleware or DRF traffic**,
+  and labelled the middleware's 429s `backend="unknown"`: only the decorator
+  attached `request.ratelimit`. `RateLimitMiddleware` and the DRF throttles
+  now attach it too, as `docs/observability.md` says. Dashboards built on
+  these metrics will show higher request counts after upgrading, because
+  middleware and DRF traffic is now counted.
 - **A view that raised ran twice under `token_bucket` or `leaky_bucket`.** The
   view's own exception was caught as an algorithm failure and the request fell
   back to window counting, which called the view again (two side effects for

@@ -509,7 +509,10 @@ class PrometheusMetrics:
         """Record circuit breaker state."""
         if not self._initialized:
             return
-        state_map = {"closed": 0, "half-open": 1, "open": 2}
+        # CircuitBreakerState.HALF_OPEN's value is "half_open"; only the
+        # spelling "half-open" was mapped, so half-open exported as closed.
+        state = str(getattr(state, "value", state))
+        state_map = {"closed": 0, "half_open": 1, "half-open": 1, "open": 2}
         self.circuit_breaker_state.labels(backend=backend).set(state_map.get(state, 0))
 
     def set_active_keys(self, backend: str, count: int) -> None:
