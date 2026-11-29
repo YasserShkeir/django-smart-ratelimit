@@ -539,9 +539,11 @@ class MongoDBBackend(BaseBackend):
                     )
                 return None
             else:
-                # For sliding window, find the earliest expiry time
+                # For sliding window, find the earliest expiry still ahead (an
+                # expired entry the TTL index has not removed yet hid it).
                 entry = self._collection.find_one(
-                    {"key": key}, sort=[("expires_at", pymongo.ASCENDING)]
+                    {"key": key, "expires_at": {"$gt": get_current_datetime()}},
+                    sort=[("expires_at", pymongo.ASCENDING)],
                 )
 
                 if (

@@ -474,10 +474,12 @@ class DatabaseBackend(BaseBackend):
         if self._algorithm == "sliding_window":
             from ..models import RateLimitEntry
 
-            # For sliding window, reset time is when the oldest entry expires
+            # For sliding window, reset time is when the oldest live entry
+            # expires (an expired one not yet cleaned up gave a past time).
             oldest = (
                 RateLimitEntry.objects.filter(
                     key=normalized_key,
+                    expires_at__gt=timezone.now(),
                 )
                 .order_by("timestamp")
                 .first()

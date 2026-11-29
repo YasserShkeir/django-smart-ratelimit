@@ -758,6 +758,18 @@ class RedisBackend(BaseBackend):
             self._handle_backend_error("get_count", key, e)
             return 0
 
+    def _sliding_window_exit(self, key: str, period: int) -> Optional[float]:
+        """When the oldest entry in ``key``'s sliding window leaves it."""
+        if self.redis is None:
+            return None
+        try:
+            oldest = self.redis.zrange(
+                normalize_key(key, self.key_prefix), 0, 0, withscores=True
+            )
+        except Exception:
+            return None
+        return float(oldest[0][1]) + period if oldest else None
+
     def get_reset_time(self, key: str) -> Optional[int]:
         """Get the timestamp when the key will reset."""
         normalized_key = normalize_key(key, self.key_prefix)

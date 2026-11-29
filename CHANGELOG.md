@@ -27,12 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Weighted DRF throttles (`cost > 1`) admit a request only when its whole cost
-  fits under the limit, like `@rate_limit`. They used to admit it whenever the
-  count before it was under the limit, overshooting by up to `cost - 1`.
-- `is_ratelimited(..., increment=False)` returns True once the count reaches
-  the limit (the next request would be rejected). Rejected requests are no
-  longer counted, so a blocked client now sits at exactly the limit.
+- Weighted DRF throttles (`cost > 1`): a weighted request is admitted only if
+  its full cost fits under the limit, like `@rate_limit`; before, it could
+  overshoot the limit by up to `cost - 1`.
+- `is_ratelimited(..., increment=False)` returns True when the count equals the
+  limit (it needed the count to exceed it). Rejected requests are no longer
+  counted (#99), so a blocked client sits at exactly the limit; with the old
+  test the read-only probe would report it as not limited although its next
+  request is rejected.
 - A backend that implements `incr()` but not `hit()` keeps its old behaviour
   (every request is recorded). The `django_smart_ratelimit` logger warns once
   per such class. `incr()` itself is unchanged.
@@ -103,6 +105,15 @@ the package and its pytest plugin stays silent.
 
 ### Fixed
 
+- **On a sliding window, `Retry-After` could be too short.** The decorator
+  sent the next clock boundary, which can come before the oldest recorded
+  request leaves the window, so a client that waited `Retry-After` was
+  rejected again. `Retry-After` and `X-RateLimit-Reset` now give the moment
+  that request leaves (rounded up), read from the backend: the Redis window,
+  or `get_reset_time()` on the memory, database and MongoDB backends. Where a
+  backend cannot tell, the old value is kept. Only these header values change.
+  The database and MongoDB backends' sliding-window `get_reset_time()` also
+  skips entries that have already expired (it could return a past time).
 - **Rejected requests no longer count toward the window** (#99). Every
   backend recorded a rejected request too, so on a sliding window a client
   that kept retrying while blocked was never let back in, and every rejected
@@ -280,6 +291,8 @@ actually use that algorithm instead of counting fixed windows.
     and `graphql` extras are listed; the async Redis backend needs
     `redis-py` 4.2 or later.
   - The README's DRF and Observability links pointed at the installation page.
+  - The database backend uses `fixed_window` unless you set `algorithm` in its
+    backend config; it does not read `RATELIMIT_ALGORITHM`.
 - The 4.6.0 entry below had lost its heading and read as part of 4.7.0.
 
 ### Security
