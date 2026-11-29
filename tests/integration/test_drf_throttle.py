@@ -227,9 +227,6 @@ class SmartRateLimitThrottleTestCase(APITestCase):
             SmartRateLimitThrottle,
         )
 
-        # Clear per-type capability cache so this mock type is re-inspected.
-        drf_module._INCR_COST_SUPPORT_CACHE.clear()
-
         calls = []
 
         class CostAwareBackend:
@@ -264,8 +261,6 @@ class SmartRateLimitThrottleTestCase(APITestCase):
         from django_smart_ratelimit.integrations.drf import (
             SmartRateLimitThrottle,
         )
-
-        drf_module._INCR_COST_SUPPORT_CACHE.clear()
 
         calls = []
 
@@ -308,8 +303,6 @@ class SmartRateLimitThrottleTestCase(APITestCase):
         from django_smart_ratelimit.integrations.drf import (
             SmartRateLimitThrottle,
         )
-
-        drf_module._INCR_COST_SUPPORT_CACHE.clear()
 
         calls = []
 

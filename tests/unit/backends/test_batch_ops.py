@@ -88,8 +88,12 @@ class BatchCheckTests(SimpleTestCase):
 
         backend = RedisBackend()
 
-        # Mock incr() for fallback calls
-        with patch.object(backend, "incr", side_effect=[1, 2]):
+        from django_smart_ratelimit.backends.base import HitResult
+
+        # Mock hit() for the sequential fallback calls
+        with patch.object(
+            backend, "hit", side_effect=[HitResult(True, 1, 9), HitResult(True, 2, 8)]
+        ):
             checks = [
                 {"key": "k1", "limit": 10, "period": 60},
                 {"key": "k2", "limit": 10, "period": 60},
@@ -97,7 +101,7 @@ class BatchCheckTests(SimpleTestCase):
 
             results = backend.check_batch(checks)
 
-            # Verify fallback was used (incr called)
-            self.assertEqual(backend.incr.call_count, 2)
+            # Verify the sequential fallback was used
+            self.assertEqual(backend.hit.call_count, 2)
             self.assertEqual(len(results), 2)
             self.assertTrue(results[0][0])

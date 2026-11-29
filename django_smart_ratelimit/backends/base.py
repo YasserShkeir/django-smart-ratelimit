@@ -5,15 +5,110 @@ This module defines the interface that all rate limiting backends
 must implement.
 """
 
+import inspect
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from asgiref.sync import sync_to_async
 
 from .._deprecation import deprecated
 from ..exceptions import BackendError, CircuitBreakerOpen
 from ..messages import LOG_BACKEND_OPERATION_FAILED
+
+
+@dataclass(frozen=True)
+class HitResult:
+    """Outcome of :meth:`BaseBackend.hit`."""
+
+    #: Whether the request fits under the limit (and was recorded).
+    allowed: bool
+    #: Requests in the window including this one: when denied, the admitted
+    #: count plus this request's cost (so ``count > limit``).
+    count: int
+    #: ``max(0, limit - count)``.
+    remaining: int
+
+
+# Backend classes already told that they lack hit() (logged once per class).
+_LEGACY_HIT_NOTIFIED: Set[type] = set()
+_package_logger = logging.getLogger("django_smart_ratelimit")
+
+
+def _notify_legacy_hit(cls: type) -> None:
+    if cls in _LEGACY_HIT_NOTIFIED:
+        return
+    _LEGACY_HIT_NOTIFIED.add(cls)
+    _package_logger.warning(
+        "%s.%s does not implement hit(), so django-smart-ratelimit records "
+        "rejected requests too, and on a sliding window a client that keeps "
+        "retrying stays blocked. Implement hit(key, period, limit, cost) to "
+        "record a request only when it fits under the limit; see "
+        "https://github.com/YasserShkeir/django-smart-ratelimit/issues/99",
+        cls.__module__,
+        cls.__qualname__,
+    )
+
+
+def _incr_accepts_cost(backend: Any) -> bool:
+    """Whether ``backend.incr`` takes a third (cost) argument."""
+    try:
+        params = inspect.signature(backend.incr).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 3 or any(p.kind == p.VAR_POSITIONAL for p in params)
+
+
+def _legacy_hit(
+    backend: Any, key: str, period: int, limit: int, cost: int
+) -> HitResult:
+    """``hit`` for a backend that only has ``incr``: counts every request."""
+    _notify_legacy_hit(type(backend))
+    if cost > 1 and _incr_accepts_cost(backend):
+        count = backend.incr(key, period, cost)
+    else:
+        count = 0
+        for _ in range(max(1, cost)):
+            count = backend.incr(key, period)
+    return HitResult(count <= limit, count, max(0, limit - count))
+
+
+async def _alegacy_hit(
+    backend: Any, key: str, period: int, limit: int, cost: int
+) -> HitResult:
+    _notify_legacy_hit(type(backend))
+    if cost > 1 and _incr_accepts_cost(backend):
+        count = await backend.aincr(key, period, cost)
+    else:
+        count = 0
+        for _ in range(max(1, cost)):
+            count = await backend.aincr(key, period)
+    return HitResult(count <= limit, count, max(0, limit - count))
+
+
+def backend_hit(
+    backend: Any, key: str, period: int, limit: int, cost: int = 1
+) -> HitResult:
+    """Record a request on any backend: ``hit()`` when it has one, else ``incr``."""
+    if isinstance(backend, BaseBackend):
+        return backend.hit(key, period, limit, cost)
+    return _legacy_hit(backend, key, period, limit, cost)
+
+
+async def abackend_hit(
+    backend: Any, key: str, period: int, limit: int, cost: int = 1
+) -> HitResult:
+    """Async :func:`backend_hit`."""
+    if isinstance(backend, BaseBackend):
+        return await backend.ahit(key, period, limit, cost)
+    if hasattr(backend, "aincr"):
+        return await _alegacy_hit(backend, key, period, limit, cost)
+    return await sync_to_async(_legacy_hit)(backend, key, period, limit, cost)
+
 
 _CB_HINT = "Call the operation directly; the Redis backends consult the circuit breaker themselves."
 _HEALTH_HINT = "Use the backend's health_check() and get_circuit_breaker_status()."
@@ -211,6 +306,40 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         remaining = max(0, limit - current_count)
         return current_count, remaining
 
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record a request of ``cost`` units only if it fits under ``limit``.
+
+        The rate-limit check: the decorator, middleware and DRF throttles call
+        it. Unlike :meth:`incr`, a rejected request is not recorded, so a
+        client that keeps retrying while blocked is let back in when the
+        window clears (issue #99).
+
+        The built-in backends implement it atomically. This default, for
+        backends that implement only :meth:`incr`, keeps their old behaviour:
+        it records every request, and logs once per class that ``hit()``
+        should be implemented.
+        """
+        return _legacy_hit(self, key, period, limit, cost)
+
+    async def ahit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Async :meth:`hit`."""
+        cls = type(self)
+        if cls.hit is BaseBackend.hit and cls.aincr is not BaseBackend.aincr:
+            # A backend with only a native aincr(): keep using it.
+            return await _alegacy_hit(self, key, period, limit, cost)
+        return await sync_to_async(self.hit)(key, period, limit, cost)
+
+    def _incr_overridden(self, native: type) -> bool:
+        """Whether a subclass of built-in ``native`` overrides incr() only.
+
+        Its native hit() would bypass that incr(), so it uses the incr-based
+        default instead.
+        """
+        cls = type(self)
+        return cls.incr is not getattr(native, "incr") and cls.hit is getattr(
+            native, "hit"
+        )
+
     @abstractmethod
     def reset(self, _key: str) -> None:
         """
@@ -327,8 +456,11 @@ class BaseBackend(ErrorHandlingMixin, ABC):
             Tuple (allowed, Check metadata)
         """
         try:
-            count = self.incr(key, period)
-            return count <= limit, {"count": count, "remaining": max(0, limit - count)}
+            result = self.hit(key, period, limit)
+            return result.allowed, {
+                "count": result.count,
+                "remaining": result.remaining,
+            }
         except Exception as e:
             return self._handle_backend_error("check_rate_limit", key, e)
 
@@ -351,11 +483,8 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         # Default implementation: sequential checks
         results = []
         for check in checks:
-            # We assume simple fixed/sliding window increment for now
-            # as token bucket would require different params
-            count = self.incr(check["key"], check["period"])
-            allowed = count <= check["limit"]
-            results.append((allowed, {"count": count}))
+            result = self.hit(check["key"], check["period"], check["limit"])
+            results.append((result.allowed, {"count": result.count}))
         return results
 
     # Async methods (default implementations use sync_to_async)
@@ -399,10 +528,10 @@ class BaseBackend(ErrorHandlingMixin, ABC):
             Tuple (allowed, Check metadata)
         """
         try:
-            current = await self.aincr(key, period)
-            return current <= limit, {
-                "count": current,
-                "remaining": max(0, limit - current),
+            result = await self.ahit(key, period, limit)
+            return result.allowed, {
+                "count": result.count,
+                "remaining": result.remaining,
             }
         except Exception as e:
             return self._handle_backend_error("acheck_rate_limit", key, e)

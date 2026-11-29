@@ -161,7 +161,7 @@ def test_scenario_api_quota_per_api_key():
         # failure reports what the backend actually recorded for the burst.
         gold_count = get_backend().get_count(f"apikey:{run}:gold", 60)
         assert gold == [200, 200, 200, 200, 429], f"stored count={gold_count}"
-        assert gold_count == 5
+        assert gold_count == 4  # the rejected fifth call is not counted (#99)
         assert silver == [200, 200]  # separate key, separate quota
 
 

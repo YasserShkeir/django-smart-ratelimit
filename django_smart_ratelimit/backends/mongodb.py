@@ -9,14 +9,14 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from django.core.exceptions import ImproperlyConfigured
 
 # No longer used here; still importable from this module for compatibility.
 from ..exceptions import BackendError  # noqa: F401
 from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
-from .base import BaseBackend
+from .base import BaseBackend, HitResult
 from .utils import get_current_datetime, get_current_timestamp, get_window_times
 
 try:
@@ -283,7 +283,17 @@ class MongoDBBackend(BaseBackend):
             raise ImproperlyConfigured(f"Cannot create MongoDB indexes: {e}")
 
     def _incr_sliding_window(self, key: str, period: int) -> int:
-        """Increment counter for sliding window algorithm.
+        """Increment counter for sliding window algorithm."""
+        return self._hit_sliding_window(key, period, None, 1)[1]
+
+    def _hit_sliding_window(
+        self, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """Add ``cost`` entries unless that would pass ``limit``.
+
+        Returns ``(recorded, count)``; ``limit=None`` always records. The
+        entries are inserted, then removed again when the count is over the
+        limit (issue #99: rejected requests used to stay recorded).
 
         The ``insert_one`` + ``count_documents`` pair below is intentionally
         non-atomic. Concurrent hits can interleave between the insert and the
@@ -307,16 +317,19 @@ class MongoDBBackend(BaseBackend):
         expires_at = now + timedelta(seconds=period)
         window_start = now - timedelta(seconds=period)
 
-        # Insert new entry
-        entry = {
-            "key": key,
-            "timestamp": now,
-            "expires_at": expires_at,
-            "algorithm": "sliding_window",
-        }
+        # Insert new entries
+        entries = [
+            {
+                "key": key,
+                "timestamp": now,
+                "expires_at": expires_at,
+                "algorithm": "sliding_window",
+            }
+            for _ in range(cost)
+        ]
 
         try:
-            self._collection.insert_one(entry)
+            inserted = self._collection.insert_many(entries).inserted_ids
         except OperationFailure as e:
             logger.error(f"Failed to insert rate limit entry: {e}")
             raise
@@ -325,11 +338,24 @@ class MongoDBBackend(BaseBackend):
         count = self._collection.count_documents(
             {"key": key, "timestamp": {"$gte": window_start}}
         )
+        if limit is not None and count > limit:
+            self._collection.delete_many({"_id": {"$in": inserted}})
+            return False, count
 
-        return count
+        return True, count
 
     def _incr_fixed_window(self, key: str, period: int) -> int:
         """Increment counter for fixed window algorithm."""
+        return self._hit_fixed_window(key, period, None, 1)[1]
+
+    def _hit_fixed_window(
+        self, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """Add ``cost`` to the window's counter unless it would pass ``limit``.
+
+        Returns ``(recorded, count)``. The counter is incremented, then
+        decremented again when over the limit.
+        """
         if self._counter_collection is None:
             raise ImproperlyConfigured("MongoDB counter collection not initialized")
 
@@ -363,7 +389,7 @@ class MongoDBBackend(BaseBackend):
                         "window_end": window_end,
                     },
                     {
-                        "$inc": {"count": 1},
+                        "$inc": {"count": cost},
                         "$set": {"expires_at": expires_at},
                         "$setOnInsert": {
                             "key": key,
@@ -375,7 +401,15 @@ class MongoDBBackend(BaseBackend):
                     upsert=True,
                     return_document=pymongo.ReturnDocument.AFTER,
                 )
-                return result["count"] if result else 1
+                count = result["count"] if result else cost
+                if limit is not None and count > limit:
+                    # A rejected request is not counted (issue #99).
+                    if result:
+                        self._counter_collection.update_one(
+                            {"_id": result["_id"]}, {"$inc": {"count": -cost}}
+                        )
+                    return False, count
+                return True, count
             except DuplicateKeyError:
                 # Another concurrent first hit won the insert race. On the last
                 # attempt, re-raise so the caller's error handling sees it
@@ -385,7 +419,7 @@ class MongoDBBackend(BaseBackend):
                 continue
 
         # Unreachable: the loop either returns or raises on the final attempt.
-        return 1
+        return True, cost
 
     def incr(self, key: str, period: int) -> int:
         """
@@ -411,6 +445,28 @@ class MongoDBBackend(BaseBackend):
             # Raises BackendError unless the backend fails open.
             self._handle_backend_error("incr", key, e)
             return 0
+
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit).
+
+        As with incr(), concurrent requests on a standalone server can be
+        slightly over- or under-counted (no multi-document transactions).
+        """
+        if self._incr_overridden(MongoDBBackend):
+            return super().hit(key, period, limit, cost)
+        try:
+            if not self._ensure_connected():
+                raise ImproperlyConfigured("MongoDB backend not properly initialized")
+            if self.config["algorithm"] == "fixed_window":
+                allowed, count = self._hit_fixed_window(key, period, limit, cost)
+            else:
+                allowed, count = self._hit_sliding_window(key, period, limit, cost)
+        except Exception as e:
+            logger.error(f"Error recording a hit for key {key}: {e}")
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("hit", key, e)
+            return HitResult(True, 0, limit)
+        return HitResult(allowed, count, max(0, limit - count))
 
     def get_count(self, key: str, period: int = 60) -> int:
         """

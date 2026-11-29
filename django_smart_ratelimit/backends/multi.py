@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .._deprecation import deprecated, suppressed
 from ..exceptions import BackendError
 from ..messages import LOG_BACKEND_INIT_FAILED
-from .base import BaseBackend
+from .base import BaseBackend, HitResult
 from .factory import BackendFactory
 
 # Track live MultiBackend instances so their daemon health-check threads can be
@@ -461,6 +461,9 @@ class MultiBackend(BaseBackend):
                 # Return a "success" value appropriate for the method
                 if method_name == "incr":
                     return 0  # Same fail-open count as every other backend
+                elif method_name == "hit":
+                    limit_arg = args[2] if len(args) > 2 else 0
+                    return HitResult(True, 0, limit_arg)
                 elif method_name == "get_count":
                     return 0  # Assume 0 count
                 elif method_name == "get_reset_time":
@@ -499,6 +502,16 @@ class MultiBackend(BaseBackend):
             Current count after increment
         """
         return self._execute_with_fallback("incr", key, period)
+
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit``, with fallback.
+
+        Each child records it through its own hit() (see BaseBackend.hit).
+        """
+        if self._incr_overridden(MultiBackend):
+            return super().hit(key, period, limit, cost)
+        result: HitResult = self._execute_with_fallback("hit", key, period, limit, cost)
+        return result
 
     def get_count(self, key: str, period: int = 60) -> int:
         """

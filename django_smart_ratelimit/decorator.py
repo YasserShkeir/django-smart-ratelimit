@@ -22,6 +22,7 @@ from .adaptive import get_adaptive_limiter  # noqa: F401
 from .adaptive import AdaptiveRateLimiter
 from .algorithms import LeakyBucketAlgorithm, TokenBucketAlgorithm
 from .backends import get_async_backend, get_backend
+from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate, validate_rate_config
 from .context import RateLimitContext
 from .exceptions import BackendError, KeyGenerationError
@@ -665,17 +666,15 @@ def rate_limit(
                                 exc,
                             )
                             bucket_metadata = None
-                            current_count = await _aincr_with_cost(
-                                backend_instance, limit_key, period, request_cost
+                            hit = await abackend_hit(
+                                backend_instance, limit_key, period, limit, request_cost
                             )
-                            is_allowed = current_count <= limit
-                            remaining = max(0, limit - current_count)
+                            is_allowed, remaining = hit.allowed, hit.remaining
                     else:
-                        current_count = await _aincr_with_cost(
-                            backend_instance, limit_key, period, request_cost
+                        hit = await abackend_hit(
+                            backend_instance, limit_key, period, limit, request_cost
                         )
-                        is_allowed = current_count <= limit
-                        remaining = max(0, limit - current_count)
+                        is_allowed, remaining = hit.allowed, hit.remaining
                 except BackendError as e:
                     # Handle backend errors
                     if not backend_instance.fail_open:
@@ -966,31 +965,6 @@ def _run_bucket_check(
     return is_allowed, metadata, remaining
 
 
-async def _aincr_with_cost(
-    backend_instance: Any, limit_key: str, period: int, request_cost: int
-) -> int:
-    """Async increment honoring cost, with a fallback for cost-unaware backends."""
-    try:
-        if hasattr(backend_instance, "aincr"):
-            return await backend_instance.aincr(limit_key, period, request_cost)
-        return await sync_to_async(backend_instance.incr)(
-            limit_key, period, request_cost
-        )
-    except TypeError:
-        # Backend's incr doesn't accept cost yet (pre-v3 custom backend).
-        # Fall back to single-token increments so weighted limiting still works.
-        if hasattr(backend_instance, "aincr"):
-            count = await backend_instance.aincr(limit_key, period)
-        else:
-            count = await sync_to_async(backend_instance.incr)(limit_key, period)
-        for _ in range(request_cost - 1):
-            if hasattr(backend_instance, "aincr"):
-                count = await backend_instance.aincr(limit_key, period)
-            else:
-                count = await sync_to_async(backend_instance.incr)(limit_key, period)
-        return count
-
-
 def _attach_request_context(
     request: Any,
     *,
@@ -1262,33 +1236,12 @@ def check_rate_limit(
     """
     start_time = time.time()
     try:
-        # Check based on algorithm support in backend
-        if hasattr(backend_instance, "increment"):
-            current_count, remaining = backend_instance.increment(
-                ctx.key, ctx.period, ctx.limit
-            )
-            # Cost > 1 with a backend that doesn't support cost natively:
-            # repeat the increment so weighted limiting still works. This is
-            # non-atomic per-token; backends that care should implement a
-            # native incr(..., cost=N).
-            for _ in range(cost - 1):
-                current_count, remaining = backend_instance.increment(
-                    ctx.key, ctx.period, ctx.limit
-                )
-            ctx.current_count = current_count
-            ctx.remaining = remaining
-        else:
-            # Basic incr — try passing cost kwarg first (v3 backend contract)
-            try:
-                current_count = backend_instance.incr(ctx.key, ctx.period, cost)
-            except TypeError:
-                current_count = backend_instance.incr(ctx.key, ctx.period)
-                for _ in range(cost - 1):
-                    current_count = backend_instance.incr(ctx.key, ctx.period)
-            ctx.current_count = current_count
-            ctx.remaining = max(0, ctx.limit - ctx.current_count)
-
-        ctx.allowed = current_count <= ctx.limit
+        # hit() records the request (with its cost, atomically on the
+        # built-in backends) only when it fits under the limit (#99).
+        hit = backend_hit(backend_instance, ctx.key, ctx.period, ctx.limit, cost)
+        ctx.current_count = hit.count
+        ctx.remaining = hit.remaining
+        ctx.allowed = hit.allowed
         ctx.reset_time = _get_reset_time(backend_instance, ctx.key, ctx.period)
 
     except Exception:

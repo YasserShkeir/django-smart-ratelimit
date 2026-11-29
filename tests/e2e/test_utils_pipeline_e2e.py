@@ -119,7 +119,9 @@ def test_is_ratelimited_increment_false_only_reads(real_backend):
     assert is_ratelimited(req, key="ip", rate="2/m") is False
     assert is_ratelimited(req, key="ip", rate="2/m") is True
 
-    # A read-only probe now observes the over-limit state without changing it.
+    # A read-only probe now observes the over-limit state without changing it:
+    # the next request would be rejected. (The rejected third request is not
+    # counted, #99, so the probe compares with ">= limit".)
     assert is_ratelimited(req, key="ip", rate="2/m", increment=False) is True
 
 

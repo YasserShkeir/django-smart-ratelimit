@@ -230,6 +230,39 @@ backends it warns and falls back to standard window limiting.
 
 All backends inherit from `BaseBackend` (`django_smart_ratelimit.backends.base.BaseBackend`):
 
+- `hit(key, period, limit, cost=1)`: records a request of `cost` units only if it
+  fits under `limit`, and returns a `HitResult` with `allowed`, `count` (when
+  rejected: the requests already in the window plus `cost`) and `remaining`. The
+  decorator, middleware and DRF throttles call it, so a rejected request is not
+  recorded and a client that keeps retrying while blocked is let back in when
+  the window clears. `ahit()` is the async form.
+- `incr(key, period)`: records a request unconditionally and returns the count.
 - `check_rate_limit(key, limit, period)`: returns a `(allowed, metadata)` tuple,
   where `allowed` is a `bool` and `metadata` is a dict (e.g. `count`, `remaining`).
+  It uses `hit()`.
 - `health_check()`: returns a dict with connectivity information.
+
+### Writing a backend
+
+Subclass `BaseBackend` and implement `incr`, `reset`, `get_count` and
+`get_reset_time`. Also implement `hit` so that a rejected request is not
+recorded, ideally in one atomic step (a Lua script, a transaction or a lock):
+
+```python
+from django_smart_ratelimit.backends.base import BaseBackend, HitResult
+
+
+class MyBackend(BaseBackend):
+    def hit(self, key, period, limit, cost=1):
+        with self._lock:  # however your store makes this atomic
+            current = self._count_in_window(key, period)
+            if current + cost > limit:
+                return HitResult(False, current + cost, 0)
+            self._record(key, period, cost)
+            return HitResult(True, current + cost, limit - current - cost)
+```
+
+A backend without its own `hit` keeps working: the default calls `incr` (once
+per unit of cost), which records rejected requests too, as before. The
+`django_smart_ratelimit` logger warns once per backend class when that
+happens.

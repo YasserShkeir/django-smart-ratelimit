@@ -7,13 +7,14 @@ rate limiting with high performance and accuracy.
 
 import threading
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from django.core.exceptions import ImproperlyConfigured
 
 from ..exceptions import BackendConnectionError, BackendError, CircuitBreakerError
 from ..messages import ERROR_BACKEND_UNAVAILABLE
-from .base import BaseBackend
+from .base import BaseBackend, HitResult, _alegacy_hit
 from .utils import (
     calculate_expiry,
     deserialize_data,
@@ -37,6 +38,10 @@ except ImportError:
     ConnectionPool = None
 
 
+# The "limit" incr() passes to the window scripts: it records every request.
+_NO_LIMIT = 2**52
+
+
 class RedisBackend(BaseBackend):
     """
     Redis backend implementation using sliding window algorithm.
@@ -49,12 +54,18 @@ class RedisBackend(BaseBackend):
     _pools: Dict[str, Any] = {}
     _pools_lock = threading.Lock()
 
-    # Lua script for sliding window rate limiting
+    # Lua script for sliding window rate limiting. Records ``cost`` entries
+    # only when they fit under ``limit``; returns the count including this
+    # request either way, so ``result > limit`` means rejected (and nothing
+    # was recorded). ``token`` makes the members unique: Redis < 7 reseeds
+    # math.random() per script, so two hits at the same timestamp collided.
     SLIDING_WINDOW_SCRIPT = """
         local key = KEYS[1]
         local window = tonumber(ARGV[1])
         local limit = tonumber(ARGV[2])
         local now = tonumber(ARGV[3])
+        local cost = tonumber(ARGV[4]) or 1
+        local token = ARGV[5] or (now .. ':' .. math.random())
 
         -- Remove expired entries
         redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
@@ -62,15 +73,14 @@ class RedisBackend(BaseBackend):
         -- Get current count
         local current = redis.call('ZCARD', key)
 
-        if current < limit then
-            -- Add current request
-            redis.call('ZADD', key, now, now .. ':' .. math.random())
+        if current + cost <= limit then
+            for i = 1, cost do
+                redis.call('ZADD', key, now, token .. ':' .. i)
+            end
             -- Set expiration
             redis.call('EXPIRE', key, window)
-            return current + 1
-        else
-            return current + 1
         end
+        return current + cost
     """
 
     # Lua script for fixed window rate limiting
@@ -80,6 +90,7 @@ class RedisBackend(BaseBackend):
         local window = tonumber(ARGV[1])
         local limit = tonumber(ARGV[2])
         local now = tonumber(ARGV[3])
+        local cost = tonumber(ARGV[4]) or 1
 
         -- Get current count
         local current = redis.call('GET', key)
@@ -89,9 +100,14 @@ class RedisBackend(BaseBackend):
             current = tonumber(current)
         end
 
+        -- A request over the limit is not counted (issue #99).
+        if current + cost > limit then
+            return current + cost
+        end
+
         -- Increment and set expiration
-        local new_count = redis.call('INCR', key)
-        if new_count == 1 then
+        local new_count = redis.call('INCRBY', key, cost)
+        if new_count == cost then
             redis.call('EXPIRE', key, window)
         end
 
@@ -574,6 +590,17 @@ class RedisBackend(BaseBackend):
 
         Wraps the internal logic with Circuit Breaker and Error Handling.
         """
+        return self._count(key, period, _NO_LIMIT, 1, "incr")
+
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit)."""
+        if self._incr_overridden(RedisBackend):
+            return super().hit(key, period, limit, cost)
+        count = self._count(key, period, limit, cost, "hit")
+        return HitResult(count <= limit, count, max(0, limit - count))
+
+    def _count(self, key: str, period: int, limit: int, cost: int, op: str) -> int:
+        """Run the window script with circuit breaker and error handling."""
         start_time = get_current_timestamp()
 
         try:
@@ -581,10 +608,10 @@ class RedisBackend(BaseBackend):
             if self._circuit_breaker:
                 # circuit_breaker.call expects a callable and args
                 count = self._circuit_breaker.call(
-                    self._incr_unsafe, key, period, start_time
+                    self._incr_unsafe, key, period, start_time, limit, cost
                 )
             else:
-                count = self._incr_unsafe(key, period, start_time)
+                count = self._incr_unsafe(key, period, start_time, limit, cost)
 
             return count
 
@@ -605,10 +632,17 @@ class RedisBackend(BaseBackend):
             # If fail_open is True, returns 0 (allowed).
             # If fail_open is False, raises BackendError.
             # Raises BackendError unless the backend fails open.
-            self._handle_backend_error("incr", key, e)
+            self._handle_backend_error(op, key, e)
             return 0
 
-    def _incr_unsafe(self, key: str, period: int, start_time: float) -> int:
+    def _incr_unsafe(
+        self,
+        key: str,
+        period: int,
+        start_time: float,
+        limit: int = 0,
+        cost: int = 1,
+    ) -> int:
         """
         Internal increment logic that RAISES exceptions on failure.
         This allows Circuit Breaker to detect failures.
@@ -625,8 +659,10 @@ class RedisBackend(BaseBackend):
                 1,
                 normalized_key,
                 period,
-                999999,  # We'll check the limit in Python for flexibility
+                limit or _NO_LIMIT,
                 now,
+                cost,
+                uuid.uuid4().hex,
             )
         else:
             # Use fixed window algorithm (default for unknown algorithms)
@@ -641,8 +677,9 @@ class RedisBackend(BaseBackend):
                 1,
                 fixed_key,
                 period,
-                999999,  # We'll check the limit in Python for flexibility
+                limit or _NO_LIMIT,
                 now,
+                cost,
             )
 
         # Log successful operation
@@ -1078,8 +1115,17 @@ class RedisBackend(BaseBackend):
                         else self.fixed_window_sha
                     )
 
-                    # Use large limit to just get count, actual check in Python
-                    pipe.evalsha(sha, 1, normalized_key, period, 999999, now)
+                    # The real limit, so a rejected check is not recorded (#99).
+                    pipe.evalsha(
+                        sha,
+                        1,
+                        normalized_key,
+                        period,
+                        check["limit"],
+                        now,
+                        1,
+                        uuid.uuid4().hex,
+                    )
 
                 # Execute pipeline
                 pipeline_results = pipe.execute()
@@ -1360,6 +1406,24 @@ class AsyncRedisBackend(BaseBackend):
 
     async def aincr(self, key: str, period: int) -> int:
         """Async increment."""
+        return await self._acount(key, period, _NO_LIMIT, 1)
+
+    async def ahit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Record ``cost`` only if it fits under ``limit`` (see BaseBackend.hit)."""
+        if type(self).aincr is not AsyncRedisBackend.aincr:
+            # A subclass that overrides aincr() only: use it, as before.
+            return await _alegacy_hit(self, key, period, limit, cost)
+        count = await self._acount(key, period, limit, cost)
+        return HitResult(count <= limit, count, max(0, limit - count))
+
+    def hit(self, key: str, period: int, limit: int, cost: int = 1) -> HitResult:
+        """Sync wrapper for ahit to support sync views."""
+        from asgiref.sync import async_to_sync
+
+        return async_to_sync(self.ahit)(key, period, limit, cost)
+
+    async def _acount(self, key: str, period: int, limit: int, cost: int) -> int:
+        """Run the window script; see RedisBackend.SLIDING_WINDOW_SCRIPT."""
         try:
             # Check Circuit Breaker
             if self._circuit_breaker:
@@ -1386,8 +1450,9 @@ class AsyncRedisBackend(BaseBackend):
                 eval_key = normalized_key + get_time_bucket_key_suffix(period)
 
             sha = getattr(self, sha_attr)
+            args = (eval_key, period, limit, now, cost, uuid.uuid4().hex)
             try:
-                res = await client.evalsha(sha, 1, eval_key, period, 999999, now)
+                res = await client.evalsha(sha, 1, *args)
             except redis.exceptions.NoScriptError:
                 # Script evicted (Redis restart). Reload and retry.
                 log_backend_operation(
@@ -1398,7 +1463,7 @@ class AsyncRedisBackend(BaseBackend):
                 )
                 new_sha = await self._load_script(client, script)
                 setattr(self, sha_attr, new_sha)
-                res = await client.evalsha(new_sha, 1, eval_key, period, 999999, now)
+                res = await client.evalsha(new_sha, 1, *args)
 
             # Report Success
             if self._circuit_breaker:

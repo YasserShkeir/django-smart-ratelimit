@@ -65,10 +65,10 @@ class MiddlewareDecoratorInteractionTests(TestCase):
             # Verify response is successful
             self.assertEqual(response.status_code, 200)
 
-            # Both middleware AND decorator should increment (separate counters)
-            # Middleware uses incr, Decorator uses increment
-            self.assertEqual(mock_backend.incr.call_count, 1)
-            self.assertEqual(mock_backend.increment.call_count, 1)
+            # Both middleware AND decorator count the request (separate counters)
+            # A plain Mock is not a BaseBackend, so both record via incr().
+            self.assertEqual(mock_backend.incr.call_count, 2)
+            self.assertEqual(mock_backend.increment.call_count, 0)
 
             # Decorator should still call get_count for its own key
             self.assertEqual(mock_backend.get_count.call_count, 0)
@@ -102,7 +102,7 @@ class MiddlewareDecoratorInteractionTests(TestCase):
         self.assertEqual(response.status_code, 200)
 
         # Decorator should increment normally
-        mock_backend.increment.assert_called_once()
+        mock_backend.incr.assert_called_once()
 
         # Should not call get_count when middleware hasn't processed
         mock_backend.get_count.assert_not_called()
@@ -149,9 +149,10 @@ class MiddlewareDecoratorInteractionTests(TestCase):
             # Should be rate limited by decorator (3/m is more restrictive than 100/h)
             self.assertEqual(response.status_code, 429)
 
-            # Both middleware AND decorator should increment (separate counters)
-            self.assertEqual(mock_backend.incr.call_count, 1)
-            self.assertEqual(mock_backend.increment.call_count, 1)
+            # Both middleware AND decorator count the request (separate counters)
+            # A plain Mock is not a BaseBackend, so both record via incr().
+            self.assertEqual(mock_backend.incr.call_count, 2)
+            self.assertEqual(mock_backend.increment.call_count, 0)
 
             # No get_count calls needed with new implementation
             self.assertEqual(mock_backend.get_count.call_count, 0)
@@ -251,7 +252,7 @@ class MiddlewareDecoratorInteractionTests(TestCase):
     def test_browser_secondary_requests_are_skipped(self, mock_get_backend):
         """Test that browser secondary requests don't count towards rate limit."""
         mock_backend = Mock()
-        mock_backend.increment.return_value = (1, 9)
+        mock_backend.incr.return_value = 1
         mock_get_backend.return_value = mock_backend
 
         # Decorator that skips browser secondary requests (like the user's issue)
@@ -271,21 +272,21 @@ class MiddlewareDecoratorInteractionTests(TestCase):
         request = self.factory.get("/api/test")
         response = test_view(request)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_backend.increment.call_count, 1)
+        self.assertEqual(mock_backend.incr.call_count, 1)
 
         # Test favicon request - should be skipped
         favicon_request = self.factory.get("/favicon.ico")
         response = test_view(favicon_request)
         self.assertEqual(response.status_code, 200)
         # Should still be 1, not incremented
-        self.assertEqual(mock_backend.increment.call_count, 1)
+        self.assertEqual(mock_backend.incr.call_count, 1)
 
         # Test OPTIONS request - should be skipped
         options_request = self.factory.options("/api/test")
         response = test_view(options_request)
         self.assertEqual(response.status_code, 200)
         # Should still be 1, not incremented
-        self.assertEqual(mock_backend.increment.call_count, 1)
+        self.assertEqual(mock_backend.incr.call_count, 1)
 
     @patch("django_smart_ratelimit.decorator.get_backend")
     @patch("django_smart_ratelimit.middleware.get_backend")
@@ -340,8 +341,9 @@ class MiddlewareDecoratorInteractionTests(TestCase):
             self.assertEqual(response.status_code, 200)
 
             # After fix: Both middleware AND decorator increment their own counters
-            self.assertEqual(mock_backend.incr.call_count, 1)
-            self.assertEqual(mock_backend.increment.call_count, 1)
+            # A plain Mock is not a BaseBackend, so both record via incr().
+            self.assertEqual(mock_backend.incr.call_count, 2)
+            self.assertEqual(mock_backend.increment.call_count, 0)
             self.assertEqual(
                 mock_backend.get_count.call_count, 0
             )  # No get_count calls needed
