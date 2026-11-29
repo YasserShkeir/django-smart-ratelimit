@@ -187,7 +187,7 @@ class IPList:
 
 def _parse_networks(
     cidrs: List[str],
-) -> List[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+) -> List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]:
     """Validate CIDRs (a bare IP becomes /32 or /128); ValueError if any is bad."""
     networks = []
     for cidr in cidrs:
@@ -230,7 +230,7 @@ class _RefreshingIPList(IPList):
         raise NotImplementedError
 
     def _install(
-        self, networks: List[ipaddress.IPv4Network | ipaddress.IPv6Network]
+        self, networks: List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]
     ) -> None:
         with self._lock:
             self.networks = networks
