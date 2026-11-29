@@ -152,9 +152,13 @@ is `RATELIMIT_RULE_CACHE_TIMEOUT` seconds (default `60`).
 Edits made through the ORM or the admin take effect immediately: the app wires
 Django `post_save` and `post_delete` signals on `RateLimitRule` (from
 `AppConfig.ready()`) so that saving or deleting a rule invalidates the cache.
-The TTL is the upper bound on staleness for changes that bypass those signals
-(for example a bulk `UPDATE` run directly against the database, or an edit made
-in a different process/worker).
+Invalidating also changes a version token in Django's default cache, and every
+worker checks that token at most once a second, so with a shared cache (Redis,
+Memcached, database) the other workers reload within about a second. With the
+default per-process `LocMemCache`, other workers only see the change when their
+TTL runs out. The TTL is also the upper bound on staleness for changes that
+bypass the signals (for example a bulk `UPDATE` run directly against the
+database).
 
 ```python
 # Editing a rule at runtime takes effect on the next request in this process.
@@ -188,10 +192,10 @@ reports how many active rules there are:
 Rate-limit rule cache reloaded (3 active rule(s)).
 ```
 
-Note that, like the in-process cache itself, this affects only the process it
-runs in. With multiple workers, rely on the per-process signal invalidation and
-the `RATELIMIT_RULE_CACHE_TIMEOUT` TTL for changes to propagate everywhere, or
-run the command (or restart) per worker.
+With a shared Django cache, every worker reloads within about a second. With
+the default per-process `LocMemCache`, the command reaches no web worker (it
+runs in its own process), so rely on the `RATELIMIT_RULE_CACHE_TIMEOUT` TTL or
+restart the workers.
 
 ## Managing rules in the admin
 

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ratelimit_cleanup --events-days N` also deletes logged `RateLimitEvent`
+  rows older than N days. Without it, events are kept as before.
 - `RATELIMIT_MEMCACHED["MAX_POOL_SIZE"]`: an optional cap on the Memcached
   backend's pooled connections per server (default: unbounded, pymemcache's
   default).
@@ -120,6 +122,32 @@ the package and its pytest plugin stays silent.
   now attach it too, as `docs/observability.md` says. Dashboards built on
   these metrics will show higher request counts after upgrading, because
   middleware and DRF traffic is now counted.
+- **A failed IP-list reload was retried on every lookup.** After one failed
+  fetch, each `contains()` on a URL-backed allow/deny list fetched again
+  (up to the 10 s timeout) while holding the list's lock, so all requests
+  waited; file-backed lists re-read the file the same way. Failed reloads now
+  back off (5 s, doubling, up to `refresh_interval`), and while one request
+  reloads, the others use the current list.
+- **`ratelimit_cleanup`:**
+  - `--stale-days 0` or less deleted live token and leaky buckets; it is now
+    rejected.
+  - A dry run printed "Would delete 0"; it now prints what it would delete.
+  - A failed step exited with status 0; the command now exits with status 1
+    after printing the summary.
+- **`ratelimit_health` always exited with status 0**, so the Kubernetes probes
+  the deployment docs suggest never failed. It now exits with status 1 when
+  the backend is unhealthy.
+- **`ratelimit_alerts --dry-run` ignored `RATELIMIT_ALERT_THRESHOLD`** (the
+  real run used it).
+- **Rule cache invalidation reached only the process it ran in.** Admin edits
+  took up to `RATELIMIT_RULE_CACHE_TIMEOUT` to reach other workers, and
+  `ratelimit_reload_rules` reached none. Invalidating now also changes a
+  version token in Django's default cache, which every worker checks at most
+  once a second. This needs a shared cache; with the default `LocMemCache`
+  the TTL still applies, and the command says so.
+- **The quota admin let you edit `limit`, but the next request wrote the
+  decorator's limit back,** so the edit was never enforced. The admin now
+  shows `limit` read-only; the limit comes from `@quota` / `consume_quota`.
 - **A view that raised ran twice under `token_bucket` or `leaky_bucket`.** The
   view's own exception was caught as an algorithm failure and the request fell
   back to window counting, which called the view again (two side effects for

@@ -3,8 +3,9 @@
 Rate limiting controls a *short-term* request rate (e.g. "100/minute").
 **Quotas** track *cumulative usage* over a long period that resets on a calendar
 boundary — for example, "10,000 requests per month per API key". Usage is stored
-in the database (the `Quota` model), so it survives restarts and is visible and
-adjustable in the Django admin.
+in the database (the `Quota` model), so it survives restarts and is visible in
+the Django admin. The limit comes from your code (`@quota` or `consume_quota`),
+so the admin shows it read-only.
 
 ```python
 from django_smart_ratelimit import quota

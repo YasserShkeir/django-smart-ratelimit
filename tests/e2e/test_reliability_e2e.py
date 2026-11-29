@@ -27,6 +27,7 @@ from io import StringIO
 import pytest
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.http import HttpResponse
 from django.test import override_settings
 
@@ -558,7 +559,8 @@ def test_ratelimit_health_reports_unhealthy_when_backend_down():
         clear_backend_cache()
         try:
             out = StringIO()
-            call_command("ratelimit_health", "--json", stdout=out)
+            with pytest.raises(CommandError):  # unhealthy exits non-zero
+                call_command("ratelimit_health", "--json", stdout=out)
             data = json.loads(out.getvalue())
             assert data["healthy"] is False
             assert data.get("error")

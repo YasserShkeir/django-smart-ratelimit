@@ -185,7 +185,103 @@ class IPList:
         return False
 
 
-class FileBackedIPList(IPList):
+def _parse_networks(
+    cidrs: List[str],
+) -> List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]:
+    """Validate CIDRs (a bare IP becomes /32 or /128); ValueError if any is bad."""
+    networks = []
+    for cidr in cidrs:
+        if "/" not in cidr:
+            try:
+                ip = ipaddress.ip_address(cidr)
+            except ValueError as e:
+                raise ValueError(f"Invalid IP address: {cidr}") from e
+            cidr = (
+                f"{cidr}/32" if isinstance(ip, ipaddress.IPv4Address) else f"{cidr}/128"
+            )
+        networks.append(ipaddress.ip_network(cidr, strict=False))
+    return networks
+
+
+# First retry delay after a failed reload; it doubles up to refresh_interval.
+_RETRY_BASE_SECONDS = 5.0
+
+
+class _RefreshingIPList(IPList):
+    """Lazy, backed-off reloading shared by the file- and URL-backed lists.
+
+    A failed reload used to leave ``last_refresh`` unchanged, so every lookup
+    reloaded again: for a URL, a blocking fetch of up to ``http_timeout`` while
+    holding the list's lock. Failures now back off (5 s, doubling, up to
+    ``refresh_interval``), and while one caller reloads, the others keep using
+    the current list.
+    """
+
+    refresh_interval: float
+    last_refresh: float
+    load_failed: bool
+    _ever_loaded: bool
+    _lock: threading.RLock
+    _next_attempt: float = 0.0
+    _failures: int = 0
+
+    def force_refresh(self) -> None:  # pragma: no cover - subclasses override
+        """Reload the list now."""
+        raise NotImplementedError
+
+    def _install(
+        self, networks: List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]
+    ) -> None:
+        with self._lock:
+            self.networks = networks
+            self.last_refresh = time.time()
+            self._ever_loaded = True
+            # A successful (re)load clears any prior initial-load failure.
+            self.load_failed = False
+        self._refresh_finished(True)
+
+    def _refresh_finished(self, ok: bool) -> None:
+        with self._lock:
+            if ok:
+                self._failures = 0
+                self._next_attempt = 0.0
+                return
+            self._failures += 1
+            delay = min(
+                float(self.refresh_interval),
+                _RETRY_BASE_SECONDS * 2 ** min(self._failures - 1, 30),
+            )
+            self._next_attempt = time.time() + delay
+
+    def _check_refresh(self) -> None:
+        """Reload if the interval has passed and no retry is pending."""
+        now = time.time()
+        with self._lock:
+            if now - self.last_refresh <= self.refresh_interval:
+                return
+            if now < self._next_attempt:
+                return
+            # Claim this reload so concurrent lookups do not start their own.
+            self._next_attempt = now + self.refresh_interval
+        self.force_refresh()
+
+    def contains(self, ip: str) -> bool:
+        """
+        Check if an IP address is in any of the networks.
+
+        Performs a lazy refresh check before lookup.
+
+        Args:
+            ip: IP address string
+
+        Returns:
+            True if IP is in any network, False otherwise
+        """
+        self._check_refresh()
+        return super().contains(ip)
+
+
+class FileBackedIPList(_RefreshingIPList):
     """
     File-backed CIDR-based IP list with automatic refresh capability.
 
@@ -280,66 +376,23 @@ class FileBackedIPList(IPList):
 
     def force_refresh(self) -> None:
         """Force an immediate refresh of the IP list from disk."""
-        with self._lock:
-            try:
-                cidrs = self._read_file()
-                # Validate all CIDRs before committing
-                networks = []
-                for cidr in cidrs:
-                    if "/" not in cidr:
-                        try:
-                            ip = ipaddress.ip_address(cidr)
-                            if isinstance(ip, ipaddress.IPv4Address):
-                                cidr = f"{cidr}/32"
-                            else:
-                                cidr = f"{cidr}/128"
-                        except ValueError as e:
-                            raise ValueError(f"Invalid IP address: {cidr}") from e
-
-                    network = ipaddress.ip_network(cidr, strict=False)
-                    networks.append(network)
-
-                self.networks = networks
-                self.last_refresh = time.time()
-                self._ever_loaded = True
-                # A successful (re)load clears any prior initial-load failure.
-                self.load_failed = False
-                logger.debug(
-                    f"Refreshed IP list from {self.path}: {len(networks)} networks"
-                )
-            except FileNotFoundError:
-                logger.warning(
-                    f"IP list file {self.path} not found, keeping last loaded list"
-                )
-            except ValueError as e:
-                logger.error(
-                    f"Invalid CIDR in {self.path}: {e}, keeping last loaded list"
-                )
-
-    def _check_refresh(self) -> None:
-        """Check if refresh is needed and perform it if necessary."""
-        current_time = time.time()
-        if current_time - self.last_refresh > self.refresh_interval:
-            self.force_refresh()
-
-    def contains(self, ip: str) -> bool:
-        """
-        Check if an IP address is in any of the networks.
-
-        Performs a lazy refresh check before lookup.
-
-        Args:
-            ip: IP address string
-
-        Returns:
-            True if IP is in any network, False otherwise
-        """
-        with self._lock:
-            self._check_refresh()
-            return super().contains(ip)
+        try:
+            networks = _parse_networks(self._read_file())
+        except FileNotFoundError:
+            logger.warning(
+                f"IP list file {self.path} not found, keeping last loaded list"
+            )
+            self._refresh_finished(False)
+            return
+        except ValueError as e:
+            logger.error(f"Invalid CIDR in {self.path}: {e}, keeping last loaded list")
+            self._refresh_finished(False)
+            return
+        self._install(networks)
+        logger.debug(f"Refreshed IP list from {self.path}: {len(networks)} networks")
 
 
-class URLBackedIPList(IPList):
+class URLBackedIPList(_RefreshingIPList):
     """
     URL-backed CIDR-based IP list with automatic refresh capability.
 
@@ -455,60 +508,18 @@ class URLBackedIPList(IPList):
 
     def force_refresh(self) -> None:
         """Force an immediate refresh of the IP list from the URL."""
-        with self._lock:
-            try:
-                cidrs = self._fetch_url()
-                # Validate all CIDRs before committing
-                networks = []
-                for cidr in cidrs:
-                    if "/" not in cidr:
-                        try:
-                            ip = ipaddress.ip_address(cidr)
-                            if isinstance(ip, ipaddress.IPv4Address):
-                                cidr = f"{cidr}/32"
-                            else:
-                                cidr = f"{cidr}/128"
-                        except ValueError as e:
-                            raise ValueError(f"Invalid IP address: {cidr}") from e
-
-                    network = ipaddress.ip_network(cidr, strict=False)
-                    networks.append(network)
-
-                self.networks = networks
-                self.last_refresh = time.time()
-                self._ever_loaded = True
-                # A successful (re)load clears any prior initial-load failure.
-                self.load_failed = False
-                logger.debug(
-                    f"Refreshed IP list from {self.url}: {len(networks)} networks"
-                )
-            except ValueError as e:
-                logger.error(
-                    f"Failed to refresh IP list from {self.url}: {e}, "
-                    f"keeping last loaded list"
-                )
-
-    def _check_refresh(self) -> None:
-        """Check if refresh is needed and perform it if necessary."""
-        current_time = time.time()
-        if current_time - self.last_refresh > self.refresh_interval:
-            self.force_refresh()
-
-    def contains(self, ip: str) -> bool:
-        """
-        Check if an IP address is in any of the networks.
-
-        Performs a lazy refresh check before lookup.
-
-        Args:
-            ip: IP address string
-
-        Returns:
-            True if IP is in any network, False otherwise
-        """
-        with self._lock:
-            self._check_refresh()
-            return super().contains(ip)
+        # Fetched outside the lock: lookups keep using the current list.
+        try:
+            networks = _parse_networks(self._fetch_url())
+        except ValueError as e:
+            logger.error(
+                f"Failed to refresh IP list from {self.url}: {e}, "
+                f"keeping last loaded list"
+            )
+            self._refresh_finished(False)
+            return
+        self._install(networks)
+        logger.debug(f"Refreshed IP list from {self.url}: {len(networks)} networks")
 
 
 def parse_ip_list(source: Union[str, List[str], IPList, None]) -> Optional[IPList]:

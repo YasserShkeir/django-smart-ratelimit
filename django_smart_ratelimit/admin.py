@@ -206,10 +206,14 @@ from .models import Quota  # noqa: E402
 
 @admin.register(Quota)
 class QuotaAdmin(admin.ModelAdmin):
-    """Inspect and adjust cumulative usage quotas."""
+    """Inspect cumulative usage quotas.
+
+    ``limit`` is read-only: each request writes the limit from the ``@quota``
+    decorator (or ``consume_quota`` call) back to the row, so an edit here was
+    silently undone and never enforced.
+    """
 
     list_display = ["key", "scope", "used", "limit", "period", "reset_at"]
     list_filter = ["period", "scope"]
-    list_editable = ["limit"]
     search_fields = ["key", "scope"]
-    readonly_fields = ["used", "period_start", "reset_at", "updated_at"]
+    readonly_fields = ["used", "limit", "period_start", "reset_at", "updated_at"]

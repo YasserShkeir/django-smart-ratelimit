@@ -3,7 +3,9 @@
 Invalidating the cache forces the next request to reload rules from the database.
 The cache is normally invalidated automatically on rule save/delete and expires
 after ``RATELIMIT_RULE_CACHE_TIMEOUT`` seconds; this command is for forcing a
-reload manually (e.g. after a bulk DB import that bypassed model signals).
+reload manually (e.g. after a bulk DB import that bypassed model signals). It
+reaches the web workers through Django's default cache, so that cache must be
+shared (not the per-process LocMemCache).
 """
 
 from typing import Any
@@ -28,3 +30,18 @@ class Command(BaseCommand):
                 f"Rate-limit rule cache reloaded ({active} active rule(s))."
             )
         )
+        # The reload reaches other processes through Django's default cache.
+        # A per-process cache cannot carry it, so web workers keep their rules
+        # until RATELIMIT_RULE_CACHE_TIMEOUT runs out.
+        from django.conf import settings
+
+        backend = settings.CACHES.get("default", {}).get("BACKEND", "")
+        if backend.endswith(("LocMemCache", "DummyCache")):
+            self.stdout.write(
+                self.style.WARNING(
+                    "The default cache is per-process, so running web workers "
+                    "reload only when RATELIMIT_RULE_CACHE_TIMEOUT expires. "
+                    "Use a shared cache (Redis, Memcached, database) to reach "
+                    "them."
+                )
+            )

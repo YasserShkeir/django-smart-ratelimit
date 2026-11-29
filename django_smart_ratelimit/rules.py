@@ -9,7 +9,34 @@ the Django admin or the ORM without a redeploy.
 import re
 import threading
 import time
+import uuid
 from typing import Any, List, Optional
+
+# A token in Django's default cache that changes whenever the rules change,
+# so every worker sharing that cache drops its copy. Before, invalidation (the
+# save/delete signals and ``ratelimit_reload_rules``) reached only the process
+# it ran in; other workers waited out RATELIMIT_RULE_CACHE_TIMEOUT.
+_SHARED_VERSION_KEY = "django_smart_ratelimit:rules_version"
+# How often a worker reads that token (seconds); bounds the staleness.
+_SHARED_CHECK_INTERVAL = 1.0
+
+
+def _read_shared_version() -> Any:
+    try:
+        from django.core.cache import cache
+
+        return cache.get(_SHARED_VERSION_KEY)
+    except Exception:  # cache down or not configured: the TTL still applies
+        return None
+
+
+def _bump_shared_version() -> None:
+    try:
+        from django.core.cache import cache
+
+        cache.set(_SHARED_VERSION_KEY, uuid.uuid4().hex, timeout=None)
+    except Exception:  # nosec B110 - the local cache is still dropped
+        pass
 
 
 class RuleEngine:
@@ -25,6 +52,8 @@ class RuleEngine:
         self._cache_timeout = cache_timeout
         self._rules_cache: Optional[List] = None
         self._cache_expires = 0.0
+        self._shared_version: Any = None
+        self._next_shared_check = 0.0
         self._lock = threading.Lock()
 
     @property
@@ -40,20 +69,35 @@ class RuleEngine:
             return 60
 
     def invalidate_cache(self) -> None:
-        """Drop the cached rule set so the next request reloads it."""
+        """Drop the cached rule set so the next request reloads it.
+
+        Other workers that share Django's default cache reload within about a
+        second.
+        """
         with self._lock:
             self._rules_cache = None
             self._cache_expires = 0.0
+        _bump_shared_version()
 
     def _get_cached_rules(self) -> List[Any]:
         now = time.monotonic()
         with self._lock:
-            if self._rules_cache is not None and now < self._cache_expires:
-                return self._rules_cache
+            cached = self._rules_cache
+            fresh = cached is not None and now < self._cache_expires
+            check_shared = fresh and now >= self._next_shared_check
+            if check_shared:
+                self._next_shared_check = now + _SHARED_CHECK_INTERVAL
+        if fresh and not check_shared:
+            return cached  # type: ignore[return-value]
+        version = _read_shared_version()
+        if fresh and version == self._shared_version:
+            return cached  # type: ignore[return-value]
         rules = self._load_rules()
         with self._lock:
             self._rules_cache = rules
             self._cache_expires = time.monotonic() + self.cache_timeout
+            self._shared_version = version
+            self._next_shared_check = time.monotonic() + _SHARED_CHECK_INTERVAL
         return rules
 
     def _load_rules(self) -> List[Any]:
