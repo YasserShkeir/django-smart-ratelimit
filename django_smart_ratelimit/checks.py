@@ -7,7 +7,9 @@ from django.core.checks import CheckMessage, Tags, Warning, register
 
 
 @register(Tags.security)
-def check_forwarded_header_trust(app_configs: Any = None, **kwargs: Any) -> List[CheckMessage]:
+def check_forwarded_header_trust(
+    app_configs: Any = None, **kwargs: Any
+) -> List[CheckMessage]:
     """Warn when forwarded client-IP headers are trusted by default.
 
     With neither ``RATELIMIT_TRUSTED_PROXIES`` nor

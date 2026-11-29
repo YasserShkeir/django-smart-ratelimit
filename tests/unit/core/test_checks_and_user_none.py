@@ -64,7 +64,7 @@ def test_key_functions_accept_a_none_user(path):
 
 
 def test_drf_user_throttle_accepts_a_none_user():
-    """UserRateLimitThrottle crashed the same way."""
+    """The DRF UserRateLimitThrottle crashed the same way."""
     pytest.importorskip("rest_framework")
     from django_smart_ratelimit.integrations.drf import UserRateLimitThrottle
 
