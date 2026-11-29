@@ -846,3 +846,75 @@ def test_database_outage_follows_fail_open(fail_open, expected):
         finally:
             clear_backend_cache()
     assert status == expected
+
+
+# ---------------------------------------------------------------------------
+# A backend that was down at startup connects once its store is back.
+# ---------------------------------------------------------------------------
+
+
+@skip_without_redis
+def test_redis_backend_down_at_startup_reconnects():
+    """With fail_open, a failed startup ping left the backend disabled until
+    the process restarted (every call failed open).
+    """
+    from unittest import mock
+
+    import redis as redis_module
+
+    from django_smart_ratelimit.backends.redis_backend import RedisBackend
+
+    with override_settings(RATELIMIT_REDIS=dict(REDIS_CFG), RATELIMIT_FAIL_OPEN=True):
+        with mock.patch.object(
+            RedisBackend,
+            "_check_connection",
+            side_effect=redis_module.ConnectionError("down at startup"),
+        ):
+            backend = RedisBackend()
+        assert backend.redis is None
+        backend._next_connect_attempt = 0.0  # skip the wait between attempts
+        key = f"e2e:redis:reconnect:{time.time_ns()}"
+        assert [backend.incr(key, 60) for _ in range(2)] == [1, 2]
+
+
+@skip_without_mongo
+def test_mongodb_backend_down_at_startup_reconnects():
+    """Same for MongoDB: a failed startup connection disabled the backend."""
+    from unittest import mock
+
+    from django_smart_ratelimit.backends import mongodb as mongodb_module
+
+    from .conftest import MONGO_HOST, MONGO_PORT
+
+    cfg = {"host": MONGO_HOST, "port": MONGO_PORT, "database": "ratelimit"}
+    with override_settings(RATELIMIT_MONGODB=cfg, RATELIMIT_FAIL_OPEN=True):
+        with mock.patch.object(
+            mongodb_module, "MongoClient", side_effect=Exception("down")
+        ):
+            backend = mongodb_module.MongoDBBackend()
+        assert backend._collection is None  # startup really failed
+        backend._next_connect_attempt = 0.0
+        key = f"e2e:mongo:reconnect:{time.time_ns()}"
+        assert [backend.incr(key, 60) for _ in range(2)] == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Redis token bucket: fractional rates and waits survive the Lua reply.
+# ---------------------------------------------------------------------------
+
+
+@skip_without_redis
+def test_redis_token_bucket_keeps_fractional_values():
+    """Redis truncates Lua numbers to integers: a 0.3/s refill came back as 0,
+    and a 3.33 s wait as 3.
+    """
+    from django_smart_ratelimit.backends.redis_backend import RedisBackend
+
+    with override_settings(RATELIMIT_REDIS=dict(REDIS_CFG)):
+        backend = RedisBackend()
+        key = f"e2e:redis:tb:{time.time_ns()}"
+        assert backend.token_bucket_check(key, 1, 0.3, 1, 1)[0] is True
+        allowed, meta = backend.token_bucket_check(key, 1, 0.3, 1, 1)
+    assert allowed is False
+    assert meta["refill_rate"] == pytest.approx(0.3)
+    assert meta["time_to_refill"] == pytest.approx(1 / 0.3, abs=0.05)

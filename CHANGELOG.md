@@ -82,6 +82,19 @@ the package and its pytest plugin stays silent.
 
 ### Fixed
 
+- **The multi backend raised `RuntimeError` after one transient error per
+  child.** Every child was then marked unhealthy and skipped, so each call
+  failed until the next health check. It now still tries the children when all
+  are marked unhealthy. It also honours `RATELIMIT_FAIL_OPEN` (it only read
+  its own `fail_open` argument), and its fail-open `incr` reports 0 like every
+  other backend (it reported 1).
+- **A Redis or MongoDB backend that was down at startup stayed disabled until
+  the process restarted** (with `fail_open`, every request was allowed). It
+  now reconnects on use, at most one attempt every 5 seconds.
+- **Redis token buckets lost fractional values.** Redis truncates Lua numbers
+  to integers, so a refill rate below 1/s came back as 0 and sub-second waits
+  as 0, which skewed `Retry-After`. The scripts now return them scaled by
+  1000, as the leaky-bucket script already did; stored buckets are unchanged.
 - **A view that raised ran twice under `token_bucket` or `leaky_bucket`.** The
   view's own exception was caught as an algorithm failure and the request fell
   back to window counting, which called the view again (two side effects for

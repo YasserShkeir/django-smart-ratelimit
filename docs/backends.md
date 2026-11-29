@@ -156,6 +156,12 @@ RATELIMIT_MEMCACHED = {
 }
 ```
 
+The backend uses pymemcache's thread-safe pooled clients. The pool is
+unbounded by default, and in practice the server's thread count bounds it;
+`MAX_POOL_SIZE` caps it, and a request beyond the cap fails (pymemcache raises
+"Too many objects") and is handled by `RATELIMIT_FAIL_OPEN` like any other
+backend error.
+
 - Pros: simple, fast, distributed; reuses an existing Memcached.
 - Cons: **fixed-window only** — Memcached has no server-side scripting, so
   `sliding_window`, `token_bucket`, and `leaky_bucket` degrade to fixed-window
