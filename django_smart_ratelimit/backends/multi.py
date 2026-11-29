@@ -135,7 +135,7 @@ class MultiBackend(BaseBackend):
         self,
         enable_circuit_breaker: bool = True,
         circuit_breaker_config: Optional[Dict[str, Any]] = None,
-        fail_open: bool = False,
+        fail_open: Optional[bool] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -145,6 +145,7 @@ class MultiBackend(BaseBackend):
             enable_circuit_breaker: Whether to enable circuit breaker protection
             circuit_breaker_config: Custom circuit breaker configuration
             fail_open: Whether to fail open on all backend failures
+                (``None``, the default, reads ``RATELIMIT_FAIL_OPEN``)
             **kwargs: Configuration options including:
                 - backends: List of backend configurations
                 - fallback_strategy: How to handle fallbacks
@@ -159,7 +160,7 @@ class MultiBackend(BaseBackend):
         super().__init__(
             enable_circuit_breaker=enable_circuit_breaker,
             circuit_breaker_config=circuit_breaker_config,
-            fail_open=fail_open or _get_settings().fail_open,
+            fail_open=(_get_settings().fail_open if fail_open is None else fail_open),
             **kwargs,
         )
 

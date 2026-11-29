@@ -491,3 +491,13 @@ def test_fail_open_follows_the_global_setting_and_counts_zero():
         assert backend.incr("multi:down", 60) == 0
     finally:
         backend.shutdown()
+
+
+def test_explicit_fail_open_false_beats_the_global_setting():
+    """An explicit fail_open=False is kept when RATELIMIT_FAIL_OPEN is True."""
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        backend = MultiBackend(fail_open=False, **_TWO_MEMORY)
+    try:
+        assert backend.fail_open is False
+    finally:
+        backend.shutdown()
