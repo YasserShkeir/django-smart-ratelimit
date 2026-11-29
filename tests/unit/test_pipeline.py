@@ -6,8 +6,11 @@ apply_policy_lists, and handle_shadow_decision.
 """
 
 import logging
+import time
 import unittest
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from django.test import RequestFactory, SimpleTestCase
 
@@ -312,3 +315,101 @@ class HandleShadowDecisionTests(SimpleTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Check durations reach OTel; middleware and DRF attach request.ratelimit
+# (audit F8, F9)
+# ---------------------------------------------------------------------------
+
+
+def _slow_memory_backend(delay=0.005):
+    from django_smart_ratelimit.backends.memory import MemoryBackend
+
+    class SlowMemoryBackend(MemoryBackend):
+        def incr(self, key, period):
+            time.sleep(delay)
+            return super().incr(key, period)
+
+        def increment(self, *args, **kwargs):
+            time.sleep(delay)
+            return super().increment(*args, **kwargs)
+
+        def token_bucket_check(self, *args, **kwargs):
+            time.sleep(delay)
+            return super().token_bucket_check(*args, **kwargs)
+
+    return SlowMemoryBackend()
+
+
+@pytest.mark.parametrize("algorithm", ["sliding_window", "token_bucket"])
+def test_decorator_reports_the_check_duration_to_otel(algorithm):
+    """ratelimit.check.duration_ms was always recorded as 0."""
+    from django.http import HttpResponse
+
+    from django_smart_ratelimit import rate_limit
+
+    backend = _slow_memory_backend()
+
+    @rate_limit(key="ip", rate="5/m", algorithm=algorithm)
+    def view(request):
+        return HttpResponse("ok")
+
+    with patch("django_smart_ratelimit.decorator.get_backend", return_value=backend):
+        with patch("django_smart_ratelimit.pipeline.record_check") as record:
+            view(RequestFactory().get("/", REMOTE_ADDR="192.0.2.80"))
+    assert record.call_args.kwargs["duration_ms"] >= 5
+
+
+def test_middleware_attaches_request_ratelimit_and_reports_duration():
+    """Only the decorator attached request.ratelimit, so the Prometheus
+    middleware did not count middleware traffic and labelled its 429s
+    backend="unknown"; the OTel duration was 0.
+    """
+    from django.http import HttpResponse
+    from django.test import override_settings
+
+    from django_smart_ratelimit.middleware import RateLimitMiddleware
+
+    seen = {}
+
+    def get_response(request):
+        seen["ctx"] = request.ratelimit
+        return HttpResponse("ok")
+
+    with override_settings(RATELIMIT_MIDDLEWARE={"DEFAULT_RATE": "1/m"}):
+        middleware = RateLimitMiddleware(get_response)
+    middleware.backend = _slow_memory_backend()
+    first = RequestFactory().get("/f9", REMOTE_ADDR="192.0.2.81")
+    middleware(first)
+    assert seen["ctx"].allowed is True
+    assert seen["ctx"].backend_name == "SlowMemoryBackend"
+    assert seen["ctx"].check_duration >= 0.005
+
+    second = RequestFactory().get("/f9", REMOTE_ADDR="192.0.2.81")
+    with patch("django_smart_ratelimit.pipeline.record_check") as record:
+        assert middleware(second).status_code == 429
+    assert second.ratelimit.allowed is False
+    assert record.call_args.kwargs["duration_ms"] >= 5
+
+
+def test_drf_throttle_attaches_request_ratelimit():
+    """DRF throttling did not attach request.ratelimit either."""
+    pytest.importorskip("rest_framework")
+    from rest_framework.request import Request
+
+    from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+    class Throttle(SmartRateLimitThrottle):
+        rate = "5/m"
+
+    django_request = RequestFactory().get("/drf", REMOTE_ADDR="192.0.2.82")
+    request = Request(django_request)
+    backend = _slow_memory_backend()
+    with patch(
+        "django_smart_ratelimit.integrations.drf.get_backend", return_value=backend
+    ):
+        assert Throttle().allow_request(request, view=None) is True
+    assert django_request.ratelimit.allowed is True
+    assert django_request.ratelimit.limit == 5
+    assert django_request.ratelimit.check_duration >= 0.005

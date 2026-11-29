@@ -318,6 +318,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
             POLICY_ALLOW,
             POLICY_DENY,
             apply_policy_lists,
+            attach_request_context,
             handle_shadow_decision,
         )
 
@@ -356,6 +357,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
 
         try:
             cost = self.get_cost(request, view)
+            check_started = time.perf_counter()
 
             # Honor the throttle's declared ``algorithm``. The bucket algorithms
             # have distinct (burst) semantics, so they must dispatch to the same
@@ -408,6 +410,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
                 allowed = (count - cost) < limit
                 remaining = max(0, limit - count)
 
+            check_duration = time.perf_counter() - check_started
             # Shadow mode: a would-be block is downgraded to an allow + log line
             # so a new throttle can be validated in production before enforcing.
             if self.shadow:
@@ -421,8 +424,22 @@ class SmartRateLimitThrottle(_ThrottleBase):
                     algorithm=self.algorithm,
                     backend=type(backend).__name__,
                     cost=cost,
+                    duration_ms=check_duration * 1000,
                 )
                 allowed = decision.allow
+
+            # Lets PrometheusMetricsMiddleware count DRF traffic (only the
+            # decorator attached this before).
+            attach_request_context(
+                request,
+                key=key,
+                allowed=allowed,
+                backend_name=type(backend).__name__,
+                limit=limit,
+                remaining=remaining,
+                algorithm=self.algorithm or "sliding_window",
+                check_duration=check_duration,
+            )
 
             # Always store reset time for wait() method — both success & denial
             # paths may need Retry-After information.

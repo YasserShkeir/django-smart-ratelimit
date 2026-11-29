@@ -1380,3 +1380,134 @@ def test_distributed_recovery(shared_redis):
     # B success -> state CLOSED.
     # A should see CLOSED.
     assert breaker_a.state == CircuitBreakerState.CLOSED
+
+
+# ---------------------------------------------------------------------------
+# Half-open probes, backoff and async functions (audit F1-F3)
+# ---------------------------------------------------------------------------
+
+
+def _tripped_breaker(name, **overrides):
+    """A breaker opened by one ConnectionError, ready to go half-open."""
+    options = {
+        "name": name,
+        "failure_threshold": 1,
+        "recovery_timeout": 0.05,
+        "expected_exception": ConnectionError,
+    }
+    options.update(overrides)
+    breaker = CircuitBreaker(CircuitBreakerConfig(**options))
+
+    def fail():
+        raise ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(fail)
+    assert breaker.state == CircuitBreakerState.OPEN
+    time.sleep(0.06)
+    return breaker
+
+
+def test_unexpected_exception_in_a_probe_releases_the_half_open_slot():
+    """A probe raising outside expected_exception reported nothing and kept
+    its slot, so every later call was refused and the breaker never closed.
+    """
+    breaker = _tripped_breaker("f1-unexpected")
+
+    def bad_input():
+        raise ValueError("not a dependency failure")
+
+    with pytest.raises(ValueError):
+        breaker.call(bad_input)
+    assert breaker.call(lambda: "ok") == "ok"
+    assert breaker.state == CircuitBreakerState.CLOSED
+
+
+def test_cancelled_probe_releases_the_half_open_slot():
+    """A BaseException (a cancelled coroutine, KeyboardInterrupt) did too."""
+    import asyncio
+
+    breaker = _tripped_breaker("f1-cancelled")
+    with pytest.raises(asyncio.CancelledError):
+        with breaker:
+            raise asyncio.CancelledError()
+    assert breaker.call(lambda: "ok") == "ok"
+
+
+def test_half_open_admits_a_new_probe_after_recovery_timeout():
+    """A probe that never reports (its process died) used to hold HALF_OPEN
+    forever; now a new probe is admitted after recovery_timeout.
+    """
+    breaker = _tripped_breaker("f1-timeout")
+    assert breaker.is_allowed() is True  # the probe that never reports back
+    assert breaker.is_allowed() is False
+    time.sleep(0.06)
+    assert breaker.is_allowed() is True
+
+
+def test_backoff_ignores_failures_in_flight_when_the_breaker_trips():
+    """Ten concurrent failures against a threshold of 5 gave 2**5 times the
+    recovery timeout (capped at the maximum) on the very first trip.
+    """
+    breaker = CircuitBreaker(
+        CircuitBreakerConfig(
+            name="f2-inflight",
+            failure_threshold=5,
+            recovery_timeout=10,
+            exponential_backoff_max=300,
+        )
+    )
+    for _ in range(10):
+        breaker.report_failure()
+    assert breaker.state == CircuitBreakerState.OPEN
+    assert breaker._calculate_backoff_time() == 10
+
+
+def test_backoff_never_drops_below_recovery_timeout():
+    """An exponential_backoff_max below recovery_timeout shortened the wait."""
+    breaker = CircuitBreaker(
+        CircuitBreakerConfig(
+            name="f2-clamp",
+            failure_threshold=1,
+            recovery_timeout=10,
+            exponential_backoff_max=1,
+        )
+    )
+    breaker._storage._failures[breaker._config.name] = 3
+    assert breaker._calculate_backoff_time() == 10
+
+
+def test_backoff_grows_with_each_failed_probe():
+    """Each failed half-open probe still doubles the wait."""
+    breaker = _tripped_breaker(
+        "f2-grow", exponential_backoff_multiplier=2.0, exponential_backoff_max=10
+    )
+
+    def fail():
+        raise ConnectionError("still down")
+
+    with pytest.raises(ConnectionError):
+        breaker.call(fail)  # the half-open probe fails
+    assert breaker.state == CircuitBreakerState.OPEN
+    assert breaker._calculate_backoff_time() == pytest.approx(0.1)
+
+
+def test_decorator_on_async_function_counts_its_failures():
+    """The sync wrapper returned the coroutine unawaited and recorded a
+    success, so failing async functions never opened the breaker.
+    """
+    import asyncio
+
+    @circuit_breaker(name="f3-async", failure_threshold=2, recovery_timeout=60)
+    async def flaky():
+        """Docstring kept."""
+        raise ConnectionError("down")
+
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            asyncio.run(flaky())
+    assert flaky.circuit_breaker.state == CircuitBreakerState.OPEN
+    with pytest.raises(CircuitBreakerError):
+        asyncio.run(flaky())
+    assert flaky.__doc__ == "Docstring kept."
+    assert flaky.__wrapped__.__name__ == "flaky"

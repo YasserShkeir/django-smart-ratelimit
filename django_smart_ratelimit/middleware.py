@@ -251,6 +251,7 @@ class RateLimitMiddleware:
             POLICY_ALLOW,
             POLICY_DENY,
             apply_policy_lists,
+            attach_request_context,
             handle_shadow_decision,
         )
 
@@ -284,6 +285,7 @@ class RateLimitMiddleware:
         limit, period = parse_rate(rate)
 
         # Check rate limit
+        check_started = time.perf_counter()
         try:
             current_count = self.backend.incr(key, period)
         except BackendError as e:
@@ -296,6 +298,19 @@ class RateLimitMiddleware:
         setattr(request, "_ratelimit_middleware_limit", limit)
         setattr(
             request, "_ratelimit_middleware_remaining", max(0, limit - current_count)
+        )
+        check_duration = time.perf_counter() - check_started
+        # Only the decorator used to attach request.ratelimit, so
+        # PrometheusMetricsMiddleware did not count middleware traffic.
+        attach_request_context(
+            request,
+            key=key,
+            allowed=current_count <= limit,
+            backend_name=type(self.backend).__name__,
+            limit=limit,
+            remaining=max(0, limit - current_count),
+            algorithm=getattr(self.backend, "_algorithm", "sliding_window"),
+            check_duration=check_duration,
         )
 
         self._record_event(request, key, current_count <= limit, current_count, limit)
@@ -311,6 +326,7 @@ class RateLimitMiddleware:
                 remaining=0,
                 algorithm=getattr(self.backend, "_algorithm", "sliding_window"),
                 backend=type(self.backend).__name__,
+                duration_ms=check_duration * 1000,
             )
             if not decision.allow and block:
                 message = get_rate_limit_error_message(include_details=True)
@@ -373,6 +389,7 @@ class RateLimitMiddleware:
             POLICY_ALLOW,
             POLICY_DENY,
             apply_policy_lists,
+            attach_request_context,
             handle_shadow_decision,
         )
 
@@ -417,6 +434,7 @@ class RateLimitMiddleware:
         limit, period = parse_rate(rate)
 
         # Check rate limit
+        check_started = time.perf_counter()
         try:
             current_count = await self.backend.aincr(key, period)
         except BackendError as e:
@@ -429,6 +447,19 @@ class RateLimitMiddleware:
         setattr(request, "_ratelimit_middleware_limit", limit)
         setattr(
             request, "_ratelimit_middleware_remaining", max(0, limit - current_count)
+        )
+        check_duration = time.perf_counter() - check_started
+        # Only the decorator used to attach request.ratelimit, so
+        # PrometheusMetricsMiddleware did not count middleware traffic.
+        attach_request_context(
+            request,
+            key=key,
+            allowed=current_count <= limit,
+            backend_name=type(self.backend).__name__,
+            limit=limit,
+            remaining=max(0, limit - current_count),
+            algorithm=getattr(self.backend, "_algorithm", "sliding_window"),
+            check_duration=check_duration,
         )
 
         if self.log_events:
@@ -446,6 +477,7 @@ class RateLimitMiddleware:
                 remaining=0,
                 algorithm=getattr(self.backend, "_algorithm", "sliding_window"),
                 backend=type(self.backend).__name__,
+                duration_ms=check_duration * 1000,
             )
             if not decision.allow and block:
                 message = get_rate_limit_error_message(include_details=True)

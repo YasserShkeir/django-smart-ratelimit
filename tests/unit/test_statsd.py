@@ -55,3 +55,10 @@ def test_statsd_disabled_without_config_is_noop():
         metrics.record_request("k", "memory", allowed=True, duration_seconds=0.0)
         metrics.set_active_keys("memory", 5)
     StatsDMetrics.reset()
+
+
+def test_statsd_half_open_state_is_one():
+    """The state value "half_open" exported as closed (0)."""
+    fake = _FakeStatsD()
+    StatsDMetrics(client=fake).set_circuit_breaker_state("redis", "half_open")
+    assert fake.calls[-1][:3] == ("g", "circuit_breaker_state", 1)

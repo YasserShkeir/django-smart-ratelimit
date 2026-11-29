@@ -7,11 +7,15 @@ backend health and automatically switches between CLOSED, OPEN, and HALF_OPEN
 states based on failure rates and recovery attempts.
 """
 
+import functools
+import inspect
 import logging
 import time
 from enum import Enum
 from threading import Lock
 from typing import Any, Callable, Dict, Optional, TypeVar
+
+from asgiref.sync import iscoroutinefunction
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -208,6 +212,8 @@ class CircuitBreaker:
         self._redis_client = redis_client
         self._stats = CircuitBreakerStats()
         self._lock = Lock()
+        # When this process saw the breaker enter HALF_OPEN.
+        self._half_open_since: Optional[float] = None
 
         # Initialize state storage
         self._storage: CircuitBreakerStateStorage
@@ -252,16 +258,23 @@ class CircuitBreaker:
         return self._storage.get_last_failure_time(self._config.name or "default")
 
     def _calculate_backoff_time(self) -> float:
-        """Calculate exponential backoff time based on consecutive failures."""
+        """Calculate exponential backoff time based on consecutive failures.
+
+        Failures past the threshold are failed half-open probes, because
+        report_failure no longer counts failures that arrive while the
+        breaker is already open. The result is never below recovery_timeout,
+        even when exponential_backoff_max is set lower.
+        """
+        recovery = self._config.recovery_timeout
         count = self._failure_count_prop
         if count <= self._config.failure_threshold:
-            return self._config.recovery_timeout
+            return recovery
 
         extra_failures = count - self._config.failure_threshold
-        backoff = self._config.recovery_timeout * (
+        backoff = recovery * (
             self._config.exponential_backoff_multiplier**extra_failures
         )
-        return min(backoff, self._config.exponential_backoff_max)
+        return max(recovery, min(backoff, self._config.exponential_backoff_max))
 
     def _should_attempt_reset(self) -> bool:
         """Check if enough time has passed to attempt circuit reset."""
@@ -295,6 +308,9 @@ class CircuitBreaker:
             elif new_state == CircuitBreakerState.HALF_OPEN:
                 # Reset half-open calls when entering HALF_OPEN
                 self._storage.reset_half_open_calls(name)
+            self._half_open_since = (
+                time.time() if new_state == CircuitBreakerState.HALF_OPEN else None
+            )
 
             self._storage.set_state(name, new_state.value, ttl=ttl)
 
@@ -352,13 +368,32 @@ class CircuitBreaker:
 
         try:
             result = func(*args, **kwargs)
-            self.report_success()
-            return result
-        except Exception as e:
-            # Check if this exception should trigger circuit breaker
-            if isinstance(e, self._config.expected_exception):
-                self.report_failure()
+        except BaseException as e:
+            self._record_exception(e)
             raise
+        self.report_success()
+        return result
+
+    def _record_exception(self, exc: BaseException) -> None:
+        """Count an expected exception as a failure; release a probe otherwise.
+
+        An exception outside ``expected_exception`` (or a BaseException such
+        as a cancelled coroutine) says nothing about the dependency, so it is
+        not a failure. But a half-open probe ending that way used to report
+        nothing at all and keep its slot, so the breaker stayed half-open.
+        """
+        if isinstance(exc, Exception) and isinstance(
+            exc, self._config.expected_exception
+        ):
+            self.report_failure()
+        else:
+            self._release_probe()
+
+    def _release_probe(self) -> None:
+        """Free the half-open probe slot so the next call can probe again."""
+        with self._lock:
+            if self.state == CircuitBreakerState.HALF_OPEN:
+                self._storage.reset_half_open_calls(self._config.name or "default")
 
     def is_allowed(self) -> bool:
         """
@@ -394,9 +429,22 @@ class CircuitBreaker:
                 # Check if we exceeded max calls in half-open state.
                 # We increment first to reserve the spot.
                 count = self._storage.increment_half_open_calls(name)
-                if count > self._config.half_open_max_calls:
-                    return False
-                return True
+                if count <= self._config.half_open_max_calls:
+                    return True
+                # A probe that ended with an exception outside
+                # expected_exception (or a cancelled coroutine) reported
+                # neither success nor failure, and HALF_OPEN had no timeout:
+                # the breaker stayed half-open forever. After recovery_timeout
+                # without an outcome, admit a new probe.
+                now = time.time()
+                if self._half_open_since is None:
+                    self._half_open_since = now  # entered in another process
+                if now - self._half_open_since >= self._config.recovery_timeout:
+                    self._storage.reset_half_open_calls(name)
+                    self._half_open_since = now
+                    count = self._storage.increment_half_open_calls(name)
+                    return count <= self._config.half_open_max_calls
+                return False
 
             return False
 
@@ -418,12 +466,17 @@ class CircuitBreaker:
         # Increment failures in storage and trip the breaker atomically so a
         # concurrent check-then-trip cannot race two threads past the threshold.
         with self._lock:
+            if self.state == CircuitBreakerState.OPEN:
+                # A call that was already in flight when the breaker tripped.
+                # Counting it raised the backoff exponent: 10 concurrent
+                # failures against a threshold of 5 gave 2**5 times the
+                # recovery timeout on the very first trip.
+                return
             new_count = self._storage.increment_failure(name)
 
-            # Check threshold
+            # Check threshold (_change_state does nothing if already open)
             if new_count >= self._config.failure_threshold:
-                if self.state != CircuitBreakerState.OPEN:
-                    self._change_state(CircuitBreakerState.OPEN)
+                self._change_state(CircuitBreakerState.OPEN)
 
     def call_with_fallback(
         self, func: Callable[..., T], *args: Any, **kwargs: Any
@@ -470,15 +523,15 @@ class CircuitBreaker:
     def __exit__(
         self,
         exc_type: Optional[type],
-        exc_val: Optional[Exception],
+        exc_val: Optional[BaseException],
         _exc_tb: Optional[Any],
     ) -> None:
         """Context manager exit."""
         if exc_type is None:
             self.report_success()
-        elif issubclass(exc_type, self._config.expected_exception) and exc_val:
-            self.report_failure()
-            # Don't suppress exception
+        elif exc_val is not None:
+            self._record_exception(exc_val)
+        # Don't suppress exception
 
     def reset(self) -> None:
         """Manually reset circuit breaker to CLOSED state."""
@@ -640,14 +693,32 @@ def circuit_breaker(
             breaker_name, config, redis_client=redis_client
         )
 
+        if iscoroutinefunction(func):
+            # The sync wrapper returned the coroutine unawaited, so a failing
+            # async function was always recorded as a success.
+            @functools.wraps(func)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    with breaker:
+                        return await func(*args, **kwargs)
+                except CircuitBreakerError:
+                    if fallback_function:
+                        result = fallback_function(*args, **kwargs)
+                        if inspect.isawaitable(result):
+                            result = await result
+                        return result
+                    raise
+
+            async_wrapper.circuit_breaker = breaker  # type: ignore[attr-defined]
+            return async_wrapper
+
+        @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             if fallback_function:
                 return breaker.call_with_fallback(func, *args, **kwargs)
             else:
                 return breaker.call(func, *args, **kwargs)
 
-        wrapper.__name__ = func.__name__
-        wrapper.__doc__ = func.__doc__
         wrapper.circuit_breaker = breaker  # type: ignore[attr-defined]
         return wrapper
 
