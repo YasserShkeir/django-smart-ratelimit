@@ -10,7 +10,9 @@ from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+import pytest
+
+from django.test import TestCase
 
 from django_smart_ratelimit.backends.utils import (
     get_time_bucket_key_suffix,
@@ -141,34 +143,25 @@ class TestResetTimeCalculation(TestCase):
             assert reset_time == expected
 
 
-class TestSettingsIntegration(TestCase):
-    """Test that settings are properly loaded and used."""
+@pytest.mark.parametrize(
+    "configured, expected",
+    [
+        (False, False),
+        (True, True),
+        (None, True),  # unset: clock-aligned, the backward-compatible default
+    ],
+)
+def test_align_window_to_clock_setting(settings, configured, expected):
+    """RATELIMIT_ALIGN_WINDOW_TO_CLOCK is read from Django settings."""
+    from django_smart_ratelimit.config import get_settings
 
-    def setUp(self):
+    if configured is None:
+        if hasattr(settings, "RATELIMIT_ALIGN_WINDOW_TO_CLOCK"):
+            del settings.RATELIMIT_ALIGN_WINDOW_TO_CLOCK
+    else:
+        settings.RATELIMIT_ALIGN_WINDOW_TO_CLOCK = configured
+    reset_settings()
+    try:
+        assert get_settings().align_window_to_clock is expected
+    finally:
         reset_settings()
-
-    def tearDown(self):
-        reset_settings()
-
-    @override_settings(RATELIMIT_ALIGN_WINDOW_TO_CLOCK=False)
-    def test_setting_disabled(self):
-        """Test that setting can be disabled via Django settings."""
-        from django_smart_ratelimit.config import get_settings
-
-        settings = get_settings()
-        assert settings.align_window_to_clock is False
-
-    @override_settings(RATELIMIT_ALIGN_WINDOW_TO_CLOCK=True)
-    def test_setting_enabled(self):
-        """Test that setting can be enabled via Django settings."""
-        from django_smart_ratelimit.config import get_settings
-
-        settings = get_settings()
-        assert settings.align_window_to_clock is True
-
-    def test_default_is_clock_aligned(self):
-        """Test that default behavior is clock-aligned for backward compat."""
-        from django_smart_ratelimit.config import get_settings
-
-        settings = get_settings()
-        assert settings.align_window_to_clock is True

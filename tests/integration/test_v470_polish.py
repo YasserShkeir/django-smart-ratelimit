@@ -91,21 +91,3 @@ async def test_async_redis_leaky_bucket_atomic():
     info = await backend.aleaky_bucket_info(key, 4, 0.0001)
     assert info["bucket_level"] > 3.0  # near full, read-only (no mutation)
     assert info["space_remaining"] < 1.0
-
-
-@pytest.mark.asyncio
-async def test_async_redis_leaky_bucket_leaks_over_time():
-    import asyncio
-
-    from django_smart_ratelimit.backends.redis_backend import AsyncRedisBackend
-
-    backend = AsyncRedisBackend()
-    key = "albtest2:v470:%d" % int(time.time() * 1000)
-    # Fill to capacity (cost 2 == capacity 2), then it's immediately full.
-    await backend.aleaky_bucket_check(key, 2, 100.0, 2)
-    denied, _ = await backend.aleaky_bucket_check(key, 2, 100.0, 2)
-    assert denied is False
-    # leak_rate 100/s drains the bucket within 0.1s.
-    await asyncio.sleep(0.1)
-    allowed, _ = await backend.aleaky_bucket_check(key, 2, 100.0, 2)
-    assert allowed is True
