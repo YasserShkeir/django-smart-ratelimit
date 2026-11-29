@@ -548,3 +548,36 @@ async def test_user_key_on_async_view_resolves_off_the_event_loop(use_tiers):
         second = await client.get("/per-user/")
         clear_backend_cache()
     assert (first.status_code, second.status_code) == (200, 429)
+
+
+@pytest.mark.parametrize(
+    "key, hops",
+    [
+        ("ip", False),
+        ("header:X-Api-Key", False),
+        ("user", True),
+        (lambda request, *a, **k: "custom", True),
+    ],
+    ids=["ip", "header", "user", "callable"],
+)
+async def test_only_keys_that_may_touch_the_orm_resolve_in_a_thread(key, hops):
+    """sync_to_async (thread-sensitive) sends work through one shared thread,
+    so ORM-free keys resolve inline on the event loop.
+    """
+    from unittest import mock
+
+    from asgiref.sync import sync_to_async as real_sync_to_async
+
+    from django_smart_ratelimit import decorator as decorator_module
+
+    with use_backend("memory"):
+
+        @rate_limit(key=key, rate="5/m")
+        async def view(_request):
+            return HttpResponse("ok")
+
+        spy = mock.Mock(side_effect=real_sync_to_async)
+        with mock.patch.object(decorator_module, "sync_to_async", spy):
+            response = await view(make_request(ip="203.0.113.190", user=AuthedUser(9)))
+    assert response.status_code == 200
+    assert spy.called is hops

@@ -330,6 +330,29 @@ def _invoke_global_response_handler(
         return None
 
 
+def _resolution_needs_thread(
+    key: Any, rate: Any, cost: Any, adaptive: Any, settings_obj: Any
+) -> bool:
+    """Whether resolving the limit on an async view may block or query the ORM.
+
+    ``sync_to_async`` (thread-sensitive, as Django requires for the ORM) sends
+    work through one shared thread, a serialisation point under ASGI load, so
+    the common built-in keys resolve inline on the event loop. Callables, user
+    keys, user tiers and adaptive load indicators may touch the database or
+    block, and go to the thread.
+    """
+    if callable(key) or callable(rate) or callable(cost) or adaptive is not None:
+        return True
+    if isinstance(key, str) and (
+        key in ("user", "user_or_ip") or key.startswith("user:")
+    ):
+        # The lazy request.user loads the session and the user.
+        return True
+    # "ip", "header:...", "get:..." / "param:..." and literal keys read only
+    # the request itself.
+    return bool(getattr(settings_obj, "use_user_tiers", False))
+
+
 def _apply_user_tiers(
     request: Any,
     base_rate: str,
@@ -568,7 +591,7 @@ def rate_limit(
                 # RATELIMIT_USE_USER_TIERS; skipped when adaptive owns the limit).
                 # A rate callable, a user key (the lazy request.user) and the
                 # tiers may query the ORM, which Django forbids on the event
-                # loop, so this runs in a worker thread as the middleware does.
+                # loop: those resolve in a worker thread, the rest inline.
                 def _resolve_limit() -> Tuple[str, int, int, int]:
                     eff_rate = _rate(_request) if callable(_rate) else _rate
                     resolved = resolve_effective_rate(
@@ -593,9 +616,12 @@ def rate_limit(
 
                 # KeyGenerationError (a configuration error) propagates so
                 # callers fix it.
-                limit_key, limit, period, request_cost = await sync_to_async(
-                    _resolve_limit
-                )()
+                if _resolution_needs_thread(key, _rate, cost, adaptive, _settings):
+                    limit_key, limit, period, request_cost = await sync_to_async(
+                        _resolve_limit
+                    )()
+                else:
+                    limit_key, limit, period, request_cost = _resolve_limit()
 
                 # Decide the allow/deny. token_bucket (and leaky_bucket on
                 # backends with native support) run their sync algorithm check

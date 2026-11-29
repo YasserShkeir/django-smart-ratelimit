@@ -104,9 +104,20 @@ the package and its pytest plugin stays silent.
   algorithm dispatch. It now applies its own algorithm, still on its own key.
 - **Async views with a per-user key or user tiers raised
   `SynchronousOnlyOperation`.** `key="user"` reads the lazy `request.user`,
-  and tiers query the database; the decorator now resolves the key, a callable
-  rate and the tiers in a worker thread on async views, as the middleware does
-  since 4.12.2.
+  and tiers query the database. On async views the decorator now resolves
+  user keys, callable keys, rates and costs, tiers and adaptive limits in a
+  worker thread; built-in keys that read only the request (`"ip"`,
+  `"header:..."`, `"get:..."`, literal keys) resolve inline. The middleware's
+  async path, which since 4.12.2 sent every request through that thread, now
+  does the same: the default IP key without dynamic rules or tiers resolves
+  inline. This avoids funnelling every async request through Django's single
+  thread-sensitive worker thread.
+
+**Behaviour change for two configurations** (both previously contradicted the
+documentation): if you set a bucket algorithm globally
+(`RATELIMIT_ALGORITHM = "token_bucket"` or `"leaky_bucket"`), or use a
+bucket-algorithm decorator behind `RateLimitMiddleware`, decorated views now
+actually use that algorithm instead of counting fixed windows.
 - **Documentation that described behaviour the library does not have.** No
   code changed; the docs now match what it does:
   - The middleware is optional (the decorator or the DRF throttles work on

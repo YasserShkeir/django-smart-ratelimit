@@ -888,3 +888,27 @@ def test_token_bucket_decorator_keeps_bucket_semantics_behind_middleware(
         ]
     reset_settings()
     assert codes == [200, 200, 200, 200, 200, 429]
+
+
+@pytest.mark.asyncio
+async def test_async_ip_key_resolves_without_a_thread_hop():
+    """With the default IP key and no dynamic rules or tiers, __acall__ does not
+    send the request through sync_to_async's shared thread.
+    """
+    from unittest import mock
+
+    from django_smart_ratelimit import middleware as middleware_module
+
+    with override_settings(
+        RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend",
+        RATELIMIT_MIDDLEWARE={"DEFAULT_RATE": "5/m"},
+    ):
+        reset_settings()
+        clear_backend_cache()
+        mw = RateLimitMiddleware(async_ok_view)
+        with mock.patch.object(middleware_module, "sync_to_async") as spy:
+            response = await mw(make_request(ip="203.0.113.191"))
+        clear_backend_cache()
+    reset_settings()
+    assert response.status_code == 200
+    spy.assert_not_called()
