@@ -766,3 +766,50 @@ def test_multi_backend_fails_over_to_a_second_live_store():
         finally:
             clear_backend_cache()
             MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+
+
+# ---------------------------------------------------------------------------
+# RATELIMIT_BACKEND_CONFIG reaches the configured backend's constructor.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_backend_config_is_passed_to_the_configured_backend():
+    """The documented setting reaches the backend's constructor.
+
+    docs/database_backend.md describes it, but get_backend() built the backend
+    without it.
+    """
+    from django_smart_ratelimit.backends.database import DatabaseBackend
+
+    with override_settings(
+        RATELIMIT_BACKEND="database",
+        RATELIMIT_BACKEND_CONFIG={
+            "algorithm": "sliding_window",
+            "enable_background_cleanup": False,
+        },
+    ):
+        clear_backend_cache()
+        try:
+            backend = get_backend()
+            assert isinstance(backend, DatabaseBackend)
+            assert backend._algorithm == "sliding_window"
+            assert backend._cleanup_thread is None
+        finally:
+            clear_backend_cache()
+
+
+def test_backend_config_is_not_applied_to_other_backends():
+    """The config belongs to RATELIMIT_BACKEND only.
+
+    A backend a view names explicitly is built without it.
+    """
+    with override_settings(
+        RATELIMIT_BACKEND="database",
+        RATELIMIT_BACKEND_CONFIG={"max_keys": 7},
+    ):
+        clear_backend_cache()
+        try:
+            assert get_backend("memory")._max_keys != 7
+        finally:
+            clear_backend_cache()

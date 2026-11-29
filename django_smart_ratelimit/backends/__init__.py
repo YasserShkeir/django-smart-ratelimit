@@ -4,8 +4,9 @@ Backend management for rate limiting storage.
 This module provides the backend selection and initialization logic.
 """
 
+import inspect
 import logging
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -54,6 +55,10 @@ def get_backend(backend_name: Optional[str] = None) -> BaseBackend:
             "fallback_strategy": settings.multi_backend_strategy,
             "health_check_interval": settings.health_check_interval,
         }
+    elif backend_name == settings.backend_class and settings.backend_config:
+        # RATELIMIT_BACKEND_CONFIG configures the backend RATELIMIT_BACKEND
+        # names (it was documented but never passed on).
+        kwargs = _constructor_kwargs(backend_name, settings.backend_config)
 
     try:
         backend = BackendFactory.create_backend(backend_name, **kwargs)
@@ -74,6 +79,35 @@ def get_backend(backend_name: Optional[str] = None) -> BaseBackend:
     # Cache the instance
     _backend_instances[backend_name] = backend
     return backend
+
+
+def _constructor_kwargs(backend_name: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the RATELIMIT_BACKEND_CONFIG keys to pass to the backend.
+
+    A constructor that takes ``**kwargs`` (all built-in backends) gets every
+    key and reads the ones it knows. For one with a fixed signature, keys it
+    does not name are logged and left out rather than raising TypeError.
+    """
+    try:
+        backend_class = BackendFactory.get_backend_class(backend_name)
+        parameters = inspect.signature(backend_class.__init__).parameters.values()
+    except (ImportError, AttributeError, ValueError, TypeError):
+        return dict(config)  # create_backend reports a bad name itself
+    if any(p.kind == p.VAR_KEYWORD for p in parameters):
+        return dict(config)
+    accepted = {
+        p.name
+        for p in parameters
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name != "self"
+    }
+    ignored = sorted(set(config) - accepted)
+    if ignored:
+        logger.warning(
+            "RATELIMIT_BACKEND_CONFIG keys not accepted by %s were ignored: %s",
+            backend_class.__name__,
+            ", ".join(ignored),
+        )
+    return {k: v for k, v in config.items() if k in accepted}
 
 
 def get_async_backend(backend_name: Optional[str] = None) -> BaseBackend:

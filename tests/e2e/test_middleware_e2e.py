@@ -852,3 +852,39 @@ def test_middleware_header_merge_tolerates_missing_remaining():
         # The stricter middleware limit (50) wins the merge.
         assert response.headers["X-RateLimit-Limit"] == "50"
         clear_backend_cache()
+
+
+# ---------------------------------------------------------------------------
+# A token-bucket decorator keeps its algorithm behind the middleware.
+# ---------------------------------------------------------------------------
+
+
+def test_token_bucket_decorator_keeps_bucket_semantics_behind_middleware(
+    native_bucket_backend,
+):
+    """The middleware's own check must not turn the view's token bucket into a
+    window counter.
+
+    A request the middleware had seen skipped the decorator's algorithm
+    dispatch: a 1/m view with bucket_size=5 allowed one burst request instead
+    of five.
+    """
+    from django_smart_ratelimit import rate_limit
+
+    @rate_limit(
+        key="ip",
+        rate="1/m",
+        algorithm="token_bucket",
+        algorithm_config={"bucket_size": 5},
+    )
+    def burst_view(_request):
+        return HttpResponse("ok")
+
+    with override_settings(RATELIMIT_MIDDLEWARE={"DEFAULT_RATE": "100/m"}):
+        reset_settings()
+        middleware = RateLimitMiddleware(burst_view)
+        codes = [
+            middleware(make_request(ip="203.0.113.160")).status_code for _ in range(6)
+        ]
+    reset_settings()
+    assert codes == [200, 200, 200, 200, 200, 429]
