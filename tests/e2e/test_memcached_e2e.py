@@ -76,12 +76,21 @@ def test_window_rolls_over_and_allows_again():
         def view(_request):
             return HttpResponse("ok")
 
-        ip = "203.0.113.77"
-        # Align to just after a 1s clock boundary so the burst lands entirely in
-        # one window (clock-aligned fixed windows otherwise let a burst straddle
-        # a boundary and admit more than the limit -- a timing flake on CI).
-        time.sleep(1.0 - (time.time() % 1.0) + 0.05)
-        first = exhaust(view, 3, ip=ip)
+        # Create the backend and its Memcached connection before timing
+        # anything: on a cold CI runner that setup alone could push the burst
+        # past the 1 s boundary, so the third request landed in a fresh window.
+        get_backend().incr("warmup:rollover", 1)
+
+        for attempt in range(3):
+            ip = f"203.0.113.{77 + attempt}"
+            # Start just after a 1 s clock boundary so the burst lands in one
+            # clock-aligned window.
+            time.sleep(1.0 - (time.time() % 1.0) + 0.05)
+            window = int(time.time())
+            first = exhaust(view, 3, ip=ip)
+            if int(time.time()) == window:
+                break
+            # The burst straddled a boundary (a slow runner): try again.
         assert first == [200, 200, 429]
         time.sleep(1.2)  # next clock-aligned 1s window
         assert exhaust(view, 1, ip=ip) == [200]
