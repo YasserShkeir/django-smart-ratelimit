@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `RATELIMIT_MEMCACHED["MAX_POOL_SIZE"]`: an optional cap on the Memcached
+  backend's pooled connections per server (default: unbounded, pymemcache's
+  default).
+
 ### Changed
 
 - The source distribution no longer includes the demo project under
@@ -118,6 +124,28 @@ documentation): if you set a bucket algorithm globally
 (`RATELIMIT_ALGORITHM = "token_bucket"` or `"leaky_bucket"`), or use a
 bucket-algorithm decorator behind `RateLimitMiddleware`, decorated views now
 actually use that algorithm instead of counting fixed windows.
+- **The Memcached backend lost counts under concurrent requests.** One backend
+  instance serves every thread of a process, but it used a single-socket
+  pymemcache `Client`, so concurrent requests read each other's replies
+  (counts lost, errors such as `NOT_STORED` read as a number). It now uses
+  pymemcache's thread-safe `PooledClient` (and `HashClient` with pooling for
+  several servers); `RATELIMIT_MEMCACHED["MAX_POOL_SIZE"]` optionally caps the
+  pool.
+- **Memcached `incr` reported 1 after a re-seed race.** When a counter expired
+  between `add()` and `incr()` and another writer re-created it first, the
+  request was counted as the first of its window; it now increments that
+  counter.
+- **Memcached `reset()` cleared only 60-second windows,** and periods longer
+  than 30 days never counted (memcached reads such an expiry as an absolute
+  timestamp, already in the past). `reset()` now clears every window length
+  the backend has counted, and long periods get an absolute expiry.
+- **The memory backend's `reset()` left token buckets drained.** Buckets are
+  stored under `<key>:token_bucket`; `reset()` and `TokenBucketAlgorithm.reset()`
+  now clear them.
+- **A database outage could return a 500 even with `RATELIMIT_FAIL_OPEN`.**
+  `get_reset_time()` had no error handling, and a closed connection raises
+  `InterfaceError`, which is not a `DatabaseError`. The database backend now
+  handles every `django.db.Error` the way `RATELIMIT_FAIL_OPEN` says.
 - **Documentation that described behaviour the library does not have.** No
   code changed; the docs now match what it does:
   - The middleware is optional (the decorator or the DRF throttles work on

@@ -190,3 +190,60 @@ def test_scenario_fail_open_when_memcached_unreachable():
         # Both requests are allowed despite the backend being unreachable.
         codes = exhaust(view, 2, ip="203.0.113.200")
         assert codes == [200, 200]
+
+
+# ---------------------------------------------------------------------------
+# One backend instance serves every thread of a process.
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_increments_from_threads_are_all_counted():
+    """A plain pymemcache Client is one socket: shared across threads, replies
+    went to the wrong caller (lost counts, errors). The pooled client keeps
+    every increment.
+    """
+    import threading
+
+    with use_backend("memcached"):
+        backend = get_backend()
+        key = f"e2e:threads:{_uid()}"
+        results, errors = [], []
+
+        def work():
+            for _ in range(50):
+                try:
+                    results.append(backend.incr(key, 60))
+                except Exception as exc:  # noqa: BLE001 - recorded and asserted
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=work) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert sorted(results) == list(range(1, 401))
+        assert backend.get_count(key, 60) == 400
+
+
+def test_reset_clears_windows_other_than_60_seconds():
+    with use_backend("memcached"):
+        backend = get_backend()
+        key = f"e2e:reset:{_uid()}"
+        backend.incr(key, 10)
+        backend.incr(key, 10)
+        assert backend.get_count(key, 10) == 2
+        backend.reset(key)
+        assert backend.get_count(key, 10) == 0
+
+
+def test_periods_longer_than_30_days_still_count():
+    """Memcached reads an expiry above 30 days as a Unix timestamp; passed as
+    a relative value it was already in the past, so nothing was ever stored.
+    """
+    period = 40 * 24 * 3600
+    with use_backend("memcached"):
+        backend = get_backend()
+        key = f"e2e:long:{_uid()}"
+        assert [backend.incr(key, period) for _ in range(3)] == [1, 2, 3]
+        assert backend.get_count(key, period) == 3

@@ -150,6 +150,9 @@ RATELIMIT_MEMCACHED = {
     # "SERVERS": ["10.0.0.1:11211", "10.0.0.2:11211"],
     "CONNECT_TIMEOUT": 1,
     "TIMEOUT": 1,
+    # Optional: cap on pooled connections per server (default: unbounded).
+    # The backend uses pymemcache's thread-safe pooled clients.
+    # "MAX_POOL_SIZE": 32,
 }
 ```
 

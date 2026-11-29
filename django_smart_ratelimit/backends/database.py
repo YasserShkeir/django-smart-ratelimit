@@ -19,7 +19,10 @@ import threading
 from datetime import timedelta
 from typing import Any, Dict, Optional, Tuple, cast
 
-from django.db import DatabaseError, connection, transaction
+# The base of DatabaseError *and* InterfaceError ("connection already closed"),
+# which is not a DatabaseError and used to escape the fail-open handling.
+from django.db import Error as DBError
+from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -177,7 +180,7 @@ class DatabaseBackend(BaseBackend):
                 )
                 return result
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "incr",
                     f"database backend increment failed for key {key}: {str(e)}",
@@ -312,7 +315,7 @@ class DatabaseBackend(BaseBackend):
                     timer.elapsed_ms,
                 )
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "reset",
                     f"database backend reset failed for key {key}: {str(e)}",
@@ -349,7 +352,7 @@ class DatabaseBackend(BaseBackend):
                 )
                 return result
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "get_count",
                     f"database backend get_count failed for key {key}: {str(e)}",
@@ -396,8 +399,18 @@ class DatabaseBackend(BaseBackend):
             key: The rate limit key
 
         Returns:
-            Unix timestamp when key expires, or None if key doesn't exist
+            Unix timestamp when key expires, or None if key doesn't exist (or
+            the database is unavailable and the backend fails open)
         """
+        try:
+            return self._get_reset_time(key)
+        except DBError as e:
+            # It had no error handling: an outage gave a 500 even with fail_open.
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("get_reset_time", key, e)
+            return None
+
+    def _get_reset_time(self, key: str) -> Optional[int]:
         normalized_key = self._normalize_key(key)
 
         if self._algorithm == "sliding_window":
@@ -541,7 +554,7 @@ class DatabaseBackend(BaseBackend):
                         )
                         return False, metadata
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "token_bucket_check",
                     f"database backend token bucket check failed for key {key}: {str(e)}",
@@ -616,7 +629,7 @@ class DatabaseBackend(BaseBackend):
                     "last_refill": bucket.last_update.timestamp(),
                 }
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "token_bucket_info",
                     f"database backend token bucket info failed for key {key}: {str(e)}",
@@ -761,7 +774,7 @@ class DatabaseBackend(BaseBackend):
                         )
                         return False, metadata
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "leaky_bucket_check",
                     f"database backend leaky bucket check failed for key {key}: {str(e)}",
@@ -839,7 +852,7 @@ class DatabaseBackend(BaseBackend):
                     "last_leak": bucket.last_leak.timestamp(),
                 }
 
-            except DatabaseError as e:
+            except DBError as e:
                 log_backend_operation(
                     "leaky_bucket_info",
                     f"database backend leaky bucket info failed for key {key}: {str(e)}",
@@ -1004,7 +1017,7 @@ class DatabaseBackend(BaseBackend):
                 "database_vendor": self._get_db_vendor(),
                 "algorithm": self._algorithm,
             }
-        except DatabaseError as e:
+        except DBError as e:
             response_time = (timezone.now() - start_time).total_seconds()
 
             return {

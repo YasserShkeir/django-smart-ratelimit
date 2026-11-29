@@ -376,3 +376,35 @@ class SlidingWindowEdgeCaseTests(TestCase):
         requests = [(0.201, "id2")]
         filtered = filter_sliding_window_requests(requests, period, now)
         self.assertEqual(len(filtered), 1)
+
+
+class MemoryBackendTokenBucketResetTest(unittest.TestCase):
+    """reset() and TokenBucketAlgorithm.reset() refill a drained bucket."""
+
+    def _drain(self, backend, key):
+        for _ in range(2):
+            backend.token_bucket_check(key, 2, 0.0, 2, 1)
+        allowed, _ = backend.token_bucket_check(key, 2, 0.0, 2, 1)
+        assert allowed is False
+
+    def test_backend_reset_refills_the_token_bucket(self):
+        backend = MemoryBackend(enable_background_cleanup=False)
+        try:
+            self._drain(backend, "tb:reset")
+            backend.reset("tb:reset")
+            allowed, _ = backend.token_bucket_check("tb:reset", 2, 0.0, 2, 1)
+            assert allowed is True
+        finally:
+            backend.shutdown()
+
+    def test_algorithm_reset_refills_the_token_bucket(self):
+        from django_smart_ratelimit.algorithms import TokenBucketAlgorithm
+
+        backend = MemoryBackend(enable_background_cleanup=False)
+        try:
+            self._drain(backend, "tb:algo")
+            assert TokenBucketAlgorithm().reset(backend, "tb:algo") is True
+            allowed, _ = backend.token_bucket_check("tb:algo", 2, 0.0, 2, 1)
+            assert allowed is True
+        finally:
+            backend.shutdown()
