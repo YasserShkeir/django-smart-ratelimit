@@ -32,6 +32,7 @@ from django_smart_ratelimit import aratelimit, rate_limit
 from .conftest import (
     MEMORY,
     REDIS,
+    REDIS_CFG,
     REDIS_UP,
     AuthedUser,
     make_request,
@@ -66,7 +67,7 @@ _NATIVE_BUCKET_BACKENDS = [
     pytest.param(
         "redis",
         REDIS,
-        {"RATELIMIT_REDIS": {"host": "localhost", "port": 6379, "db": 0}},
+        {"RATELIMIT_REDIS": dict(REDIS_CFG)},
         id="redis",
         marks=skip_without_redis,
     ),

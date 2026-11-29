@@ -28,16 +28,14 @@ jobs:
         # Install the optional extras ([all]) alongside [dev] so that the
         # optional-dependency modules (redis, mongodb, drf, jwt, prometheus,
         # opentelemetry, ...) are importable and therefore actually type
-        # checked by mypy. With only [dev] those modules are skipped.
+        # checked by the pre-commit mypy hook, which runs this environment's
+        # mypy. With only [dev] those modules are skipped.
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[all,dev]"
 
-      - name: Run pre-commit hooks
+      - name: Run pre-commit hooks (includes mypy)
         run: pre-commit run --all-files
-
-      - name: Run mypy type checking
-        run: mypy django_smart_ratelimit
 
   security:
     runs-on: ubuntu-latest

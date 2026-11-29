@@ -76,11 +76,25 @@ USE_TZ = True
 
 # Rate limiting settings
 RATELIMIT_BACKEND = "redis"
-RATELIMIT_REDIS = {
-    "host": os.environ.get("REDIS_HOST", "localhost"),
-    "port": int(os.environ.get("REDIS_PORT", "6379")),
-    "db": int(os.environ.get("REDIS_DB", "0")),
-}
+# The suite writes to and flushes this database. REDIS_URL wins when it is set
+# (CI uses redis://localhost:6379/0); otherwise REDIS_HOST / REDIS_PORT /
+# REDIS_DB, with db 15 by default so a local run stays out of db 0, where a
+# developer's own data usually lives. tests/e2e/conftest.py reads the same.
+if os.environ.get("REDIS_URL"):
+    from urllib.parse import urlparse as _urlparse
+
+    _redis = _urlparse(os.environ["REDIS_URL"])
+    RATELIMIT_REDIS = {
+        "host": _redis.hostname or "localhost",
+        "port": _redis.port or 6379,
+        "db": int(_redis.path.lstrip("/") or 0),
+    }
+else:
+    RATELIMIT_REDIS = {
+        "host": os.environ.get("REDIS_HOST", "localhost"),
+        "port": int(os.environ.get("REDIS_PORT", "6379")),
+        "db": int(os.environ.get("REDIS_DB", "15")),
+    }
 
 # Memcached connection for the memcached backend tests (defaults to localhost;
 # CI sets MEMCACHED_HOST/PORT when a service container is available).

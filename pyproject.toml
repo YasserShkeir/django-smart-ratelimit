@@ -5,7 +5,6 @@ build-backend = "hatchling.build"
 [project]
 name = "django-smart-ratelimit"
 version = "4.12.2"
-dynamic = []
 description = "A flexible and efficient rate limiting library for Django applications"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -107,7 +106,6 @@ dev = [
     "pytest-django>=4.5,!=4.13.*",
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.0",
-    "pytest-xdist>=3.0",
     "black>=22.0",
     "flake8>=5.0",
     "flake8-docstrings>=1.7",
@@ -115,21 +113,13 @@ dev = [
     "mypy>=1.8,<2.5",
     "pre-commit>=2.20",
     "django-stubs>=5,<7",
-    "types-redis>=4.0",
-    "safety>=2.0",
     "bandit>=1.7",
+    "pip-audit>=2.0",
     "build>=0.8",
     "twine>=4.0",
-    "PyJWT>=2.0",
-    "djangorestframework>=3.12",
-    "redis>=4.0",
-    "hiredis>=2.0",
-    "pymongo>=4.0",
-    "pymemcache>=4.0",
-    "prometheus-client>=0.14.0",
-    "opentelemetry-api>=1.20.0",
-    "opentelemetry-sdk>=1.20.0",
     "tox>=4.0",
+    # Every optional backend and integration, so their tests run.
+    "django-smart-ratelimit[all]",
 ]
 docs = [
     "mkdocs-material>=9.7.6",
@@ -147,14 +137,17 @@ Funding = "https://www.yasser-shkeir.com/donate"
 [project.entry-points."pytest11"]
 django_smart_ratelimit = "django_smart_ratelimit.testing"
 
-[tool.hatch.version]
-path = "django_smart_ratelimit/__init__.py"
-
 [tool.hatch.build.targets.sdist]
 include = [
     "/django_smart_ratelimit",
     "/tests",
     "/docs",
+    "/CHANGELOG.md",
+]
+# The demo project integration_tests.yml runs with runserver; not part of the
+# test suite.
+exclude = [
+    "/tests/test_project",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -234,6 +227,7 @@ extend-exclude = '''
 '''
 
 [tool.mypy]
+# The lowest target mypy 2.x accepts; the package itself supports Python 3.9.
 python_version = "3.10"
 check_untyped_defs = true
 ignore_missing_imports = true
@@ -251,27 +245,10 @@ explicit_package_bases = true
 module = [
     "django_smart_ratelimit.backends.redis_backend",
     "django_smart_ratelimit.backends.mongodb",
-    "tests.*",
-    "examples.*",
 ]
 ignore_errors = true
 
-[tool.flake8]
-max-line-length = 88
-extend-ignore = ["E203", "W503", "U100", "U101"]
-per-file-ignores = [
-    "tests/*:F811",
-]
-exclude = [
-    ".git",
-    "__pycache__",
-    "build",
-    "dist",
-    "*.egg-info",
-    ".venv",
-    "venv",
-    "migrations",
-]
+# flake8 reads .flake8 (it does not read pyproject.toml).
 
 [tool.isort]
 profile = "black"

@@ -1,8 +1,17 @@
+# The one flake8 configuration: pre-commit and a plain `flake8` both read it.
 [flake8]
 max-line-length = 88
-extend-ignore = E203,W503,U100,U101
+extend-ignore =
+    # black's formatting
+    E203, W503, E501,
+    # unused arguments in hooks and signatures that must match an interface
+    U100, U101,
+    # docstring style the code base does not follow
+    D105, D104, D102, D200, D202, D205, D400, D401,
+    # imports placed after setup code (django.setup, optional-dependency probes)
+    E402
 per-file-ignores =
-    tests/*:F811
+    tests/*:D100,D101,D103,D107,F541
 exclude =
     .git,
     __pycache__,
@@ -11,4 +20,5 @@ exclude =
     venv,
     .venv,
     env,
+    site,
     examples

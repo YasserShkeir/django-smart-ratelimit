@@ -28,9 +28,6 @@ except Exception:
     pass
 
 
-# Use xdist_group to ensure MongoDB tests run in the same worker (sequentially)
-# to avoid race conditions with shared MongoDB state
-@pytest.mark.xdist_group(name="mongodb")
 @pytest.mark.skipif(not mongodb_available, reason="MongoDB not available")
 class MongoDBBackendRealTest(BaseBackendTestCase):
     """Test MongoDB backend with real MongoDB instance."""

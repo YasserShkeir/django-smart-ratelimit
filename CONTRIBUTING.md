@@ -13,8 +13,15 @@ By participating in this project, you agree to maintain a respectful and inclusi
 ### Prerequisites
 
 - Python 3.9 or higher
-- Redis (required for running the full test suite)
 - Git
+- Optional: Redis, MongoDB and Memcached for the live-backend (e2e) tests,
+  which skip when a service is not reachable. A throwaway set in Docker:
+
+  ```bash
+  docker run -d --rm -p 6379:6379 redis:7-alpine
+  docker run -d --rm -p 27017:27017 mongo:7
+  docker run -d --rm -p 11211:11211 memcached:alpine
+  ```
 
 ### Initial Setup
 
@@ -25,18 +32,19 @@ By participating in this project, you agree to maintain a respectful and inclusi
    cd django-smart-ratelimit
    ```
 
-2. Create environment (using the provided Makefile):
+2. Create and activate a virtual environment, then install (`make dev` does
+   the install and the hooks):
 
    ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
    make dev
    ```
 
    Or manually:
 
    ```bash
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -e ".[dev]"
+   pip install -e ".[all,dev]"
    pre-commit install
    pre-commit install --hook-type commit-msg
    ```
@@ -44,19 +52,21 @@ By participating in this project, you agree to maintain a respectful and inclusi
 3. Verify installation:
 
    ```bash
-   make test-quick
+   make test
    ```
 
 ## Command Reference
 
 | Command | Description |
 | --- | --- |
-| `make dev` | Set up development environment (install deps and hooks) |
-| `make test` | Run full test suite with HTML coverage report |
-| `make test-quick` | Run tests without HTML report (faster) |
-| `make lint` | Run pre-commit hooks (Black, Isort, Flake8, etc.) |
-| `make format` | Auto-format code using Black and Isort |
-| `make ci-check` | Run all CI checks locally (lint + test + security) |
+| `make dev` | Install the package with every extra and the dev tools, then the hooks |
+| `make test` | Run the test suite exactly as CI does: `pytest -m "not benchmark"` |
+| `make test-cov` | The same under coverage, with CI's 80% gate |
+| `make tox` | The same command across the supported Python and Django versions |
+| `make lint` | Run the pre-commit hooks (Black, isort, flake8, mypy, ...) |
+| `make format` | Auto-format code using Black and isort |
+| `make docs` | Build the documentation with `mkdocs build --strict` |
+| `make ci-check` | Run lint, security checks and `test-cov` |
 | `make clean` | Clean up build artifacts and cache |
 
 ## Testing
@@ -78,23 +88,31 @@ The test suite has about 1,500 tests. All contributions must pass tests.
 
 ### Running Tests
 
+There is one test command, and CI runs it on every supported Python and Django
+pair:
+
 ```bash
-# Fast feedback (unit tests only, ~30 seconds)
-pytest -m unit
-
-# Standard suite (skip slow benchmarks, ~3 minutes)
-make test-fast
-
-# Full regression (everything, ~10 minutes)
-make test
+pytest -m "not benchmark"      # or: make test
 ```
+
+- The e2e tests reach Redis, MongoDB and Memcached at `localhost` (or at
+  `REDIS_URL`, `MONGODB_URL`, `MEMCACHED_HOST` / `MEMCACHED_PORT`) and skip a
+  service that is not reachable. Set `RATELIMIT_E2E_REQUIRE_SERVICES=1` to fail
+  instead, as CI does.
+- **The suite flushes the Redis database it uses after every test.** That is
+  db 15 by default, or the database in `REDIS_URL` when it is set. Do not point
+  it at a Redis holding data you want to keep.
+- Set `DATABASE_URL=postgresql://...` (and install `psycopg2-binary`) to run
+  the database tests on PostgreSQL, as the CI coverage job does; the default
+  is in-memory SQLite.
+- Pass any pytest selection after the command, for example
+  `pytest -m "not benchmark" tests/unit` or `pytest -k memcached`.
 
 ### Test Markers
 
-- `unit` -- Fast, isolated tests mocking external dependencies
-- `integration` -- Tests requiring real Redis/DB services
-- `slow` -- Long-running tests
-- `benchmark` -- Performance tests (excluded from CI by default)
+Applied by location: `unit` (`tests/unit/`), `integration`
+(`tests/integration/`) and `e2e` (`tests/e2e/`), so `pytest -m unit` runs only
+the unit tests. `benchmark` is excluded by the standard command.
 
 ## Coding Standards
 

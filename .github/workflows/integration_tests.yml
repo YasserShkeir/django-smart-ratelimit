@@ -13,20 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A low / middle / latest spread of Python crossed with the LTS / current
-        # LTS / latest Django, exercised against every backend. The full
-        # python x django breadth lives in ci.yml's "test" job; here the point is
-        # backend coverage, including on the newest Python and Django.
-        python-version: ["3.10", "3.12", "3.14"]
-        django-version: ["4.2", "5.2", "6.1"]
+        # One job per backend on the current LTS stack. The point here is a
+        # real server driving every backend; the Python x Django breadth lives
+        # in ci.yml's "test" job, whose e2e suite exercises the same middleware
+        # and backends on every supported pair. These four job names are the
+        # required checks in the main branch ruleset.
+        python-version: ["3.12"]
+        django-version: ["5.2"]
         backend: [memory, redis, redis-async, multi]
-        exclude:
-          # Django 6.1 requires Python >= 3.12
-          - python-version: "3.10"
-            django-version: "6.1"
-          # Django 4.2 does not support Python 3.14
-          - python-version: "3.14"
-            django-version: "4.2"
 
     services:
       redis:
