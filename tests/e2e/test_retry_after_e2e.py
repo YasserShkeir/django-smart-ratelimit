@@ -38,13 +38,11 @@ def controlled_time(start):
     def as_datetime():
         return datetime.fromtimestamp(state["now"], tz=timezone.utc)
 
-    with mock.patch("time.time", side_effect=lambda: state["now"]), mock.patch(
-        "django.utils.timezone.now", side_effect=as_datetime
-    ), mock.patch(
-        "django_smart_ratelimit.backends.mongodb.get_current_datetime",
-        side_effect=as_datetime,
-    ):
-        yield state
+    mongo_clock = "django_smart_ratelimit.backends.mongodb.get_current_datetime"
+    with mock.patch("time.time", side_effect=lambda: state["now"]):
+        with mock.patch("django.utils.timezone.now", side_effect=as_datetime):
+            with mock.patch(mongo_clock, side_effect=as_datetime):
+                yield state
 
 
 @pytest.mark.parametrize("name", _SLIDING)
