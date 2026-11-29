@@ -346,8 +346,14 @@ class MemoryBackend(BaseBackend):
                         del self._data[normalized_key]
                         self._remove_from_partition(normalized_key)
 
-                    if normalized_key in self._token_buckets:
-                        del self._token_buckets[normalized_key]
+                    # Token buckets live under "<key>:token_bucket"; deleting
+                    # only the bare key left the bucket drained.
+                    for bucket_key in (
+                        normalized_key,
+                        f"{normalized_key}:token_bucket",
+                    ):
+                        if bucket_key in self._token_buckets:
+                            del self._token_buckets[bucket_key]
 
                 log_backend_operation(
                     "reset",
@@ -735,23 +741,27 @@ class MemoryBackend(BaseBackend):
                 return False
 
     def delete(self, key: str) -> bool:
-        """Delete a key."""
+        """Delete a key, given as stored or as the caller's (unprefixed) key.
+
+        ``TokenBucketAlgorithm.reset`` passes the unprefixed
+        ``"<key>:token_bucket"``; without the prefixed form it never matched.
+        """
         with self._lock:
             # Delete from all storage locations
             deleted = False
+            for candidate in {key, normalize_key(key, self._key_prefix)}:
+                if candidate in self._storage:
+                    del self._storage[candidate]
+                    deleted = True
 
-            if key in self._storage:
-                del self._storage[key]
-                deleted = True
+                if candidate in self._data:
+                    del self._data[candidate]
+                    self._remove_from_partition(candidate)
+                    deleted = True
 
-            if key in self._data:
-                del self._data[key]
-                self._remove_from_partition(key)
-                deleted = True
-
-            if key in self._token_buckets:
-                del self._token_buckets[key]
-                deleted = True
+                if candidate in self._token_buckets:
+                    del self._token_buckets[candidate]
+                    deleted = True
 
             return deleted
 

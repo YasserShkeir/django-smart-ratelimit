@@ -15,6 +15,8 @@ Enable it with::
         # "SERVERS": ["10.0.0.1:11211", "10.0.0.2:11211"],
         "CONNECT_TIMEOUT": 1,
         "TIMEOUT": 1,
+        # Optional: cap on pooled connections per server (default: unbounded).
+        # "MAX_POOL_SIZE": 32,
     }
 
 Requires the optional ``pymemcache`` dependency
@@ -23,7 +25,7 @@ Requires the optional ``pymemcache`` dependency
 
 import hashlib
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .base import BaseBackend
 from .utils import (
@@ -35,10 +37,22 @@ from .utils import (
 
 try:
     from pymemcache.client.base import Client as _MemcacheClient
+    from pymemcache.client.base import PooledClient as _MemcachePooledClient
     from pymemcache.client.hash import HashClient as _MemcacheHashClient
 except ImportError:  # pragma: no cover - optional dependency
     _MemcacheClient = None
+    _MemcachePooledClient = None
     _MemcacheHashClient = None
+
+# Memcached reads an expiry above 30 days as an absolute Unix timestamp.
+_MAX_RELATIVE_EXPIRE = 30 * 24 * 3600
+
+
+def _expire_for(period: int) -> int:
+    """Return the ``expire`` value memcached reads as ``period`` seconds."""
+    if period > _MAX_RELATIVE_EXPIRE:
+        return int(time.time()) + period
+    return period
 
 
 def _safe_memcached_key(key: str) -> str:
@@ -94,6 +108,8 @@ class MemcachedBackend(BaseBackend):
 
         config = getattr(django_settings, "RATELIMIT_MEMCACHED", {})
         self._client = self._build_client(config)
+        # Window lengths seen by incr(), so reset() can clear each window.
+        self._periods: Set[int] = {60}
 
     @staticmethod
     def _parse_server(server: Any) -> Any:
@@ -106,9 +122,17 @@ class MemcachedBackend(BaseBackend):
         return server
 
     def _build_client(self, config: Dict[str, Any]) -> Any:
-        """Create a single-server ``Client`` or a multi-node ``HashClient``."""
+        """Create a thread-safe client: pooled, for one server or several.
+
+        One backend instance serves every thread of the process, and a plain
+        pymemcache ``Client`` is a single socket: under concurrent requests
+        replies were read by the wrong caller (counts lost, "NOT_STORED" read
+        as a number). pymemcache documents ``PooledClient`` as the thread-safe
+        client; ``HashClient(use_pooling=True)`` pools per node.
+        """
         connect_timeout = config.get("CONNECT_TIMEOUT", 1)
         timeout = config.get("TIMEOUT", 1)
+        max_pool_size = config.get("MAX_POOL_SIZE")
         servers = config.get("SERVERS")
         # default_noreply=False is REQUIRED: rate limiting relies on add()
         # returning whether the key was actually created (with the pymemcache
@@ -121,14 +145,17 @@ class MemcachedBackend(BaseBackend):
                 timeout=timeout,
                 ignore_exc=False,
                 default_noreply=False,
+                use_pooling=True,
+                max_pool_size=max_pool_size,
             )
         host = config.get("HOST", "127.0.0.1")
         port = int(config.get("PORT", 11211))
-        return _MemcacheClient(
+        return _MemcachePooledClient(
             (host, port),
             connect_timeout=connect_timeout,
             timeout=timeout,
             default_noreply=False,
+            max_pool_size=max_pool_size,
         )
 
     def _window_key(self, key: str, period: int) -> str:
@@ -140,18 +167,24 @@ class MemcachedBackend(BaseBackend):
     def incr(self, key: str, period: int) -> int:
         """Increment and return the counter for ``key`` within ``period``."""
         mkey = self._window_key(key, period)
+        expire = _expire_for(period)
+        self._periods.add(period)
         try:
             # add() is atomic and only succeeds when the key does not yet exist,
             # which makes the first request in a window deterministically 1; all
             # others go through the atomic incr().
-            if self._client.add(mkey, b"1", expire=period):
+            if self._client.add(mkey, b"1", expire=expire):
                 return 1
-            result = self._client.incr(mkey, 1)
-            if result is None:
-                # The key expired between add() and incr() (rare). Re-seed it.
-                self._client.add(mkey, b"1", expire=period)
-                return 1
-            return int(result)
+            for _ in range(3):
+                result = self._client.incr(mkey, 1)
+                if result is not None:
+                    return int(result)
+                # The key expired between add() and incr() (rare). Re-seed it;
+                # if another writer re-seeded it first, add() fails and the
+                # next pass increments their counter instead of reporting 1.
+                if self._client.add(mkey, b"1", expire=expire):
+                    return 1
+            return 1
         except Exception as e:
             log_backend_operation(
                 "incr",
@@ -178,13 +211,12 @@ class MemcachedBackend(BaseBackend):
 
     def reset(self, key: str) -> None:
         """Clear ``key``'s counter for the current window."""
-        # Reset both the clock-aligned current window and the unaligned key, so a
-        # reset works regardless of the align-window-to-clock setting.
+        # Reset the unaligned key and the current window of every window length
+        # this backend has counted (it used to clear the 60 s window only), so a
+        # reset works regardless of the period and the align-window setting.
         normalized = normalize_key(key, self._key_prefix)
-        candidates = {
-            _safe_memcached_key(normalized),
-            self._window_key(key, 60),
-        }
+        candidates = {_safe_memcached_key(normalized)}
+        candidates.update(self._window_key(key, p) for p in list(self._periods))
         try:
             for mkey in candidates:
                 self._client.delete(mkey)

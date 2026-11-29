@@ -813,3 +813,36 @@ def test_backend_config_is_not_applied_to_other_backends():
             assert get_backend("memory")._max_keys != 7
         finally:
             clear_backend_cache()
+
+
+# A database outage follows RATELIMIT_FAIL_OPEN, whatever the driver raises.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("fail_open, expected", [(True, 200), (False, 429)])
+def test_database_outage_follows_fail_open(fail_open, expected):
+    """A closed connection raises InterfaceError, which is not a
+    DatabaseError, and get_reset_time had no error handling at all: the view
+    returned a 500 even with fail_open.
+    """
+    from unittest import mock
+
+    from django.db import InterfaceError, connections
+
+    with override_settings(RATELIMIT_BACKEND="database", RATELIMIT_FAIL_OPEN=fail_open):
+        clear_backend_cache()
+        try:
+            view = rate_limit(key="ip", rate="5/m")(_ok_view)
+            get_backend()  # built while the database is still up
+            database = connections["default"]
+            with mock.patch.object(
+                database,
+                "ensure_connection",
+                side_effect=InterfaceError("connection already closed"),
+            ):
+                database.close()
+                status = exhaust(view, 1, ip="203.0.113.180")[0]
+        finally:
+            clear_backend_cache()
+    assert status == expected

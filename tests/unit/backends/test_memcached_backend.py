@@ -202,3 +202,24 @@ def test_respects_ratelimit_memcached_setting():
     backend = _backend()
     key = _unique()
     assert backend.incr(key, 60) == 1
+
+
+def test_incr_counts_on_a_counter_another_writer_reseeded():
+    """If the key expires between add() and incr() and another writer
+    re-seeds it first, incr() increments that counter instead of reporting 1.
+    """
+    from unittest.mock import MagicMock
+
+    from django.test import override_settings
+
+    from django_smart_ratelimit.backends.memcached import MemcachedBackend
+
+    with override_settings(RATELIMIT_MEMCACHED={"HOST": "localhost", "PORT": 1}):
+        backend = MemcachedBackend()
+    client = MagicMock()
+    # add: key exists; incr: it expired; re-seed add: another writer won;
+    # second incr: theirs, now 2.
+    client.add.side_effect = [False, False]
+    client.incr.side_effect = [None, 2]
+    backend._client = client
+    assert backend.incr("k", 60) == 2
