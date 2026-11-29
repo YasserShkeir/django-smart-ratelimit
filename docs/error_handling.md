@@ -9,7 +9,7 @@ Django Smart Ratelimit provides robust error handling to ensure your application
 - **Fail-Closed (Default)**: If the backend fails, requests are denied to protect your application.
 - **Fail-Open**: Configure `RATELIMIT_FAIL_OPEN = True` to allow requests when the backend is unavailable.
 - **Circuit Breaker**: Automatically detects backend failures and temporarily disables rate limiting to prevent cascading failures.
-- **Custom Handlers**: Define custom exception handlers to return specific responses (e.g., JSON) when limits are exceeded.
+- **Custom Handlers**: Return your own response (e.g., JSON) when the backend fails (`RATELIMIT_EXCEPTION_HANDLER`) or when a request is over its limit (`RATELIMIT_RESPONSE_HANDLER`, or `response_callback=` on the decorator).
 
 ## Security: Fail-Open Mechanism
 
@@ -61,6 +61,13 @@ opposed to when the backend errors.
 
 Automatic failure detection and recovery for backend operations to ensure system reliability.
 
+The breaker in front of storage is used by the Redis backends only (`redis`,
+`async_redis` and `redis_cluster`). The memory, database, MongoDB, Memcached and
+multi backends do not consult it; their errors go straight to
+`RATELIMIT_FAIL_OPEN`. Each backend instance keeps its own breaker in process
+memory: `RATELIMIT_CIRCUIT_BREAKER_STORAGE = "redis"` applies to breakers
+created with the `@circuit_breaker` decorator, not to the backend breakers.
+
 ### Circuit Breaker States
 
 - **CLOSED**: Normal operation, requests pass through
@@ -84,7 +91,8 @@ RATELIMIT_CIRCUIT_BREAKER = {
 }
 ```
 
-State storage is selected separately:
+State storage for breakers created with the `@circuit_breaker` decorator is
+selected separately:
 
 ```python
 # settings.py
@@ -97,7 +105,7 @@ available, the breaker logs a warning and falls back to in-memory state.
 
 ### Known Limitations
 
-- **Circuit Breaker Persistence**: With the default `"memory"` storage the circuit breaker state (failure counts, open/closed status) is reset if the application process restarts, and in a multi-worker environment (e.g., Gunicorn/uWSGI) each worker maintains its own independent state. Set `RATELIMIT_CIRCUIT_BREAKER_STORAGE = "redis"` to share state across processes.
+- **Circuit Breaker Persistence**: Backend breakers, and decorator breakers with the default `"memory"` storage, reset when the process restarts, and in a multi-worker environment (e.g., Gunicorn/uWSGI) each worker keeps its own state. `RATELIMIT_CIRCUIT_BREAKER_STORAGE = "redis"` shares state across processes for decorator breakers only.
 
 ## Multi-Backend Fallback
 

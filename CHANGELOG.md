@@ -14,6 +14,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `dev` extra installs `pip-audit` instead of `safety` and no longer
   installs `types-redis` or `pytest-xdist`; it pulls in every runtime extra
   through `django-smart-ratelimit[all]`.
+- The v2-to-v3 and v3-to-v4 upgrade notes moved from `MIGRATION.md` into the
+  documentation as [Upgrading](docs/upgrading.md); `MIGRATION.md` now points
+  there.
+
+### Fixed
+
+- **Documentation that described behaviour the library does not have.** No
+  code changed; the docs now match what it does:
+  - The middleware is optional (the decorator or the DRF throttles work on
+    their own), and it counts in windows only (`sliding_window` or
+    `fixed_window`); `token_bucket` and `leaky_bucket` need the decorator's
+    `algorithm=`.
+  - The `api_key:{_request.api_key}` / `api_key:{request.api_key}` key
+    examples in the decorator and quota docs were returned as literal strings,
+    so every client shared one bucket. They now use `get_api_key_key`.
+  - The circuit breaker in front of storage is used by the Redis backends
+    only, one breaker per backend instance in process memory;
+    `RATELIMIT_CIRCUIT_BREAKER_STORAGE` applies to `@circuit_breaker`.
+  - `RATELIMIT_ALIGN_WINDOW_TO_CLOCK` is honoured by the Redis and Memcached
+    backends; the memory backend starts fixed windows at a key's first
+    request, and the database and MongoDB backends always align to the clock.
+  - `RATELIMIT_STATSD` configures the StatsD client; nothing records to it
+    automatically.
+  - `RATELIMIT_LOGGING` (README) and `RATELIMIT_LOG_EXCEPTIONS` (configuration
+    docs) have no effect and are no longer documented; the README shows the
+    `JSONFormatter` in Django's `LOGGING` instead.
+  - `RATELIMIT_EXCEPTION_HANDLER` must return a response (returning `None`
+    makes the view return `None`).
+  - Supported versions are Python 3.9-3.15 and Django 3.2-6.1; the `geoip`
+    and `graphql` extras are listed; the async Redis backend needs
+    `redis-py` 4.2 or later.
+  - The README's DRF and Observability links pointed at the installation page.
+- The 4.6.0 entry below had lost its heading and read as part of 4.7.0.
+
 
 ## [4.12.2] - 2026-11-28
 
@@ -228,6 +262,8 @@ Polish release: discoverability and async parity. Additive; no breaking changes.
 
 - Raised the CI coverage floor (`--cov-fail-under`) from 65% to 68%, reflecting
   the measured coverage.
+
+## [4.6.0] - 2026-06-04
 
 Completes the original v2.0 feature roadmap: the handful of items that were
 planned but never built. Everything here is additive and opt-in; no existing

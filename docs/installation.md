@@ -2,10 +2,11 @@
 
 ## Requirements
 
-- Python 3.9 - 3.13
-- Django 3.2 - 5.1
-- Redis (recommended for production)
-    - For async support, `redis-py` >= 4.2.0 is required.
+- Python 3.9 - 3.15
+- Django 3.2 - 6.1 (each Django release on the Python versions it supports)
+- Optional: Redis, recommended in production when several processes or hosts
+  must share one count. The async Redis backend needs `redis-py` 4.2.0 or
+  later; the `redis` extra allows 4.0, so upgrade it if you use async views.
 
 The only hard dependencies are `Django>=3.2` and `asgiref>=3.6.0`. Everything else
 (Redis, MongoDB, JWT, DRF, Prometheus, OpenTelemetry) is an optional extra.
@@ -37,7 +38,9 @@ Install only the backends and integrations you need:
 | `drf` | `djangorestframework` | DRF throttle adapter (new in v3.0.0) |
 | `prometheus` | `prometheus-client` | Prometheus metrics |
 | `opentelemetry` | `opentelemetry-api`, `opentelemetry-sdk` | OpenTelemetry tracing |
-| `all` | all of the above | Install everything |
+| `all` | all of the above | Install everything above |
+| `geoip` | `geoip2` | Country lookup for [geographic limits](geographic.md) (not in `all`) |
+| `graphql` | `graphene` | [GraphQL](graphql.md) middleware for Graphene (not in `all`) |
 
 ```bash
 # A single extra
@@ -61,9 +64,20 @@ INSTALLED_APPS = [
 ]
 ```
 
-## Middleware Setup
+## Middleware (optional)
 
-Add the middleware to your `MIDDLEWARE` setting. It should handle rate limiting before the view is executed but after authentication if you strictly need access to the user object (though the decorator handles this too).
+The middleware is optional. Decorating views with `@rate_limit` (or using the
+[DRF throttles](drf.md)) is enough on its own; add the middleware only when you
+also want one limit applied to every request, or per path prefix, from
+`RATELIMIT_MIDDLEWARE`.
+
+The middleware counts requests in windows: `sliding_window` (the default) or
+`fixed_window`, chosen with `RATELIMIT_ALGORITHM`. It does not run the
+`token_bucket` or `leaky_bucket` algorithms; for those, use the decorator's
+`algorithm=` argument on the views that need them.
+
+To enable it, add it to `MIDDLEWARE` after `AuthenticationMiddleware`, so that
+key functions which read `request.user` see the authenticated user:
 
 ```python
 MIDDLEWARE = [

@@ -28,7 +28,8 @@ The `shadow_rollout` example uses only the core package — no extras required.
 
 1. Pick the directory that matches what you want to do.
 2. Copy the relevant `settings.py` snippet into your project's settings.
-3. Copy the `views.py` / `urls.py` snippet into your app.
+3. Copy the `views.py` snippet into your app and route it from your own
+   `urls.py`.
 
 See the full guides under [`docs/`](../docs/) for details:
 [DRF](../docs/drf.md), [Backends](../docs/backends.md),

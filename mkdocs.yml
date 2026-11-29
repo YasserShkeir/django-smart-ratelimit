@@ -17,6 +17,7 @@ nav:
       - Installation: installation.md
       - Configuration: configuration.md
       - Migration: migration.md
+      - Upgrading: upgrading.md
       - Backends: backends.md
       - Database Backend: database_backend.md
       - Algorithms: algorithms.md
