@@ -25,12 +25,17 @@ keep every scenario self-contained on the shared live stores.
 import time
 
 import pytest
+from asgiref.sync import iscoroutinefunction, sync_to_async
 
+import django
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse, JsonResponse
-from django.test import override_settings
+from django.test import AsyncClient, override_settings
+from django.urls import path
+from django.views import View
 
 from django_smart_ratelimit.backends import clear_backend_cache
+from django_smart_ratelimit.config import reset_settings
 from django_smart_ratelimit.middleware import RateLimitMiddleware
 
 from .conftest import AuthedUser, exhaust, make_request
@@ -492,6 +497,125 @@ async def test_async_call_honors_skip_and_deny(real_backend):
 
     assert health_codes == [200] * 5
     assert denied.status_code == 429
+
+
+# ---------------------------------------------------------------------------
+# #117: the middleware inside a real async (ASGI) middleware chain.
+# ---------------------------------------------------------------------------
+#
+# The tests above call the middleware directly. Django instead inspects each
+# middleware instance to decide whether to await it, so an instance that is not
+# marked as a coroutine function is wrapped as sync and the outer middleware
+# receives an un-awaited coroutine. Only a request through Django's own async
+# handler exercises that.
+
+
+class _AsyncClassView(View):
+    async def get(self, request):
+        return HttpResponse("async class view")
+
+
+async def _async_function_view(request):
+    return HttpResponse("async function view")
+
+
+urlpatterns = [
+    path("async-cbv/", _AsyncClassView.as_view()),
+    path("async-fbv/", _async_function_view),
+]
+
+_CHAIN_SETTINGS = {
+    "ROOT_URLCONF": __name__,
+    "MIDDLEWARE": [
+        # An outer middleware that must receive a real response from ours.
+        "django.middleware.common.CommonMiddleware",
+        "django_smart_ratelimit.middleware.RateLimitMiddleware",
+    ],
+    "RATELIMIT_MIDDLEWARE": {
+        "DEFAULT_RATE": "2/m",
+        "BACKEND": "memory",
+        "BLOCK": True,
+        "SKIP_PATHS": [],
+        "RATE_LIMITS": {},
+    },
+}
+
+
+def test_instance_is_marked_as_coroutine_function_only_in_async_mode():
+    with override_settings(**_CHAIN_SETTINGS):
+        reset_settings()
+        assert iscoroutinefunction(RateLimitMiddleware(async_ok_view))
+        assert not iscoroutinefunction(RateLimitMiddleware(lambda request: None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(
+            "/async-cbv/",
+            marks=pytest.mark.skipif(
+                django.VERSION < (4, 1),
+                reason="async class-based views need Django 4.1+",
+            ),
+        ),
+        "/async-fbv/",
+    ],
+)
+async def test_async_views_through_async_handler(url):
+    with override_settings(**_CHAIN_SETTINGS):
+        reset_settings()
+        clear_backend_cache()  # fresh memory store per case
+        client = AsyncClient()
+
+        first = await client.get(url)
+        assert first.status_code == 200
+        assert first.headers["X-RateLimit-Limit"] == "2"
+
+        await client.get(url)
+        blocked = await client.get(url)
+        assert blocked.status_code == 429
+
+
+# Once the async path is reachable, ORM work it does must not run on the event
+# loop: a user key function evaluates the lazy ``request.user`` (session + user
+# lookups) and analytics writes a RateLimitEvent row.
+_ORM_CHAIN_SETTINGS = {
+    **_CHAIN_SETTINGS,
+    "MIDDLEWARE": [
+        "django.contrib.sessions.middleware.SessionMiddleware",
+        "django.contrib.auth.middleware.AuthenticationMiddleware",
+        "django_smart_ratelimit.middleware.RateLimitMiddleware",
+    ],
+    "RATELIMIT_MIDDLEWARE": {
+        **_CHAIN_SETTINGS["RATELIMIT_MIDDLEWARE"],
+        "KEY_FUNCTION": "django_smart_ratelimit.middleware.user_key_function",
+    },
+    "RATELIMIT_LOG_EVENTS": True,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_async_path_runs_orm_work_off_the_event_loop():
+    from django.contrib.auth import get_user_model
+
+    from django_smart_ratelimit.models import RateLimitEvent
+
+    with override_settings(**_ORM_CHAIN_SETTINGS):
+        reset_settings()
+        clear_backend_cache()
+        client = AsyncClient()
+        user = await sync_to_async(get_user_model().objects.create_user)(
+            username="async-117", password="x"
+        )
+        await sync_to_async(client.force_login)(user)
+
+        response = await client.get("/async-fbv/")
+        assert response.status_code == 200
+
+        events = await sync_to_async(list)(RateLimitEvent.objects.all())
+        assert [e.key for e in events] == [f"middleware:user:{user.pk}"]
 
 
 # ---------------------------------------------------------------------------

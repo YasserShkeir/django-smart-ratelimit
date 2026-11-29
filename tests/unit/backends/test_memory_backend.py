@@ -181,6 +181,24 @@ class MemoryBackendTest(BaseBackendTestCase):
             stats = backend.get_stats()
             self.assertLessEqual(stats["total_keys"], 5)
 
+    def test_max_keys_evicts_least_recently_used(self):
+        """At capacity the least recently used key goes, not the oldest one."""
+        backend = MemoryBackend(max_keys=3)
+
+        backend.incr("k1", 60)
+        backend.incr("k2", 60)
+        backend.incr("k3", 60)
+
+        # Touch k1 again so k2 becomes the least recently used key.
+        backend.incr("k1", 60)
+
+        # Adding k4 evicts k2 and keeps k1.
+        backend.incr("k4", 60)
+
+        assert backend.get_count("k2", 60) == 0
+        assert backend.get_count("k1", 60) == 2
+        assert backend.get_count("k4", 60) == 1
+
     def test_cleanup_expired_keys(self):
         """Test cleanup of expired keys in fixed window mode."""
         with override_settings(RATELIMIT_ALGORITHM="fixed_window"):

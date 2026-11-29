@@ -35,6 +35,8 @@ from .conftest import (  # noqa: F401  (real_backend is a pytest fixture)
     REDIS,
     exhaust,
     real_backend,
+    skip_without_memcached,
+    skip_without_mongo,
     skip_without_redis,
     use_backend,
 )
@@ -450,3 +452,51 @@ def test_database_backend_get_reset_time_in_future():
 
         assert reset is not None
         assert reset >= before
+
+
+# ---------------------------------------------------------------------------
+# Backend selection: short names, unknown names, and the out-of-the-box default.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, class_name",
+    [
+        ("memory", "MemoryBackend"),
+        pytest.param("redis", "RedisBackend", marks=skip_without_redis),
+        pytest.param("mongodb", "MongoDBBackend", marks=skip_without_mongo),
+        pytest.param("memcached", "MemcachedBackend", marks=skip_without_memcached),
+    ],
+)
+def test_short_backend_names_resolve(name, class_name):
+    """``RATELIMIT_BACKEND = "<name>"`` and ``get_backend("<name>")`` both work."""
+    with use_backend(name):  # supplies the live service's host/port settings
+        with override_settings(RATELIMIT_BACKEND=name):
+            clear_backend_cache()
+            assert type(get_backend()).__name__ == class_name
+            clear_backend_cache()
+            assert type(get_backend(name)).__name__ == class_name
+
+
+def test_unknown_backend_name_raises_improperly_configured():
+    """A typo in the backend name fails loudly instead of limiting nothing."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    clear_backend_cache()
+    with pytest.raises(ImproperlyConfigured):
+        get_backend("unknown_backend")
+
+
+def test_memory_backend_is_the_default_when_setting_unset(settings):
+    """A project that never sets RATELIMIT_BACKEND gets the in-memory backend."""
+    from django_smart_ratelimit.config import reset_settings
+
+    if hasattr(settings, "RATELIMIT_BACKEND"):
+        del settings.RATELIMIT_BACKEND
+    reset_settings()
+    clear_backend_cache()
+    try:
+        assert type(get_backend()).__name__ == "MemoryBackend"
+    finally:
+        reset_settings()
+        clear_backend_cache()
