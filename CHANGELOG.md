@@ -11,10 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ratelimit_cleanup --events-days N` also deletes logged `RateLimitEvent`
   rows older than N days. Without it, events are kept as before.
-- A Django system check, `django_smart_ratelimit.W001`, warns when neither
-  `RATELIMIT_TRUST_FORWARDED_HEADERS` nor `RATELIMIT_TRUSTED_PROXIES` is set
-  (then any client can choose its IP with `X-Forwarded-For`). The default is
-  unchanged; set either option, or silence the check, to hide it.
+- A deployment check, `django_smart_ratelimit.W001`, warns under
+  `manage.py check --deploy` when neither `RATELIMIT_TRUST_FORWARDED_HEADERS`
+  nor `RATELIMIT_TRUSTED_PROXIES` is set (then any client can choose its IP
+  with `X-Forwarded-For`). Plain `manage.py check`, `runserver` and `migrate`
+  do not run it. The default is unchanged; set either option, or silence the
+  check, to hide it.
 - `RATELIMIT_MEMCACHED["MAX_POOL_SIZE"]`: an optional cap on the Memcached
   backend's pooled connections per server (default: unbounded, pymemcache's
   default).

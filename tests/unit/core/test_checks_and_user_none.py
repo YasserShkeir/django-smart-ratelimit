@@ -32,11 +32,17 @@ def test_no_warning_once_trust_is_configured(configured):
         assert check_forwarded_header_trust() == []
 
 
-def test_the_check_is_registered():
-    """The app registers the check, so manage.py check reports it."""
+def test_the_check_runs_only_under_check_deploy():
+    """A deploy check: plain manage.py check (and --fail-level WARNING CI)
+    does not run it; manage.py check --deploy does.
+    """
     from django.core.checks import registry
 
-    assert check_forwarded_header_trust in registry.registry.get_checks()
+    checks = registry.registry
+    assert check_forwarded_header_trust not in checks.get_checks()
+    assert check_forwarded_header_trust in checks.get_checks(
+        include_deployment_checks=True
+    )
 
 
 def _request_with_no_user():
