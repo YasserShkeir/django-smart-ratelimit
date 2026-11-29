@@ -441,3 +441,53 @@ class MultiBackendConcurrencyTests(TestCase):
         # Since we advance index atomically, it should be exactly 10.
         for count in counts:
             self.assertEqual(count, 10)
+
+
+_TWO_MEMORY = {
+    "backends": [
+        {
+            "name": "a",
+            "backend": "django_smart_ratelimit.backends.memory.MemoryBackend",
+        },
+        {
+            "name": "b",
+            "backend": "django_smart_ratelimit.backends.memory.MemoryBackend",
+        },
+    ],
+    "health_check_interval": 3600,  # no health thread pass during the test
+}
+
+
+def test_backends_all_marked_unhealthy_are_still_tried():
+    """One transient error per child marked every child unhealthy; until the
+    next health check every call raised RuntimeError("All backends failed").
+    """
+    backend = MultiBackend(**_TWO_MEMORY)
+    try:
+        for _, child in backend.backends:
+            backend._mark_unhealthy(child)
+        assert backend.incr("multi:unhealthy", 60) == 1
+    finally:
+        backend.shutdown()
+
+
+def test_fail_open_follows_the_global_setting_and_counts_zero():
+    """The multi backend honours RATELIMIT_FAIL_OPEN and fails open with 0.
+
+    It ignored RATELIMIT_FAIL_OPEN, and its fail-open incr
+    returned 1 where every other backend returns 0.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [MockBackend(fail_operations=True)]
+            backend = MultiBackend(
+                backends=[{"name": "down", "backend": "mock.Backend"}],
+                health_check_interval=3600,
+            )
+    try:
+        assert backend.fail_open is True
+        assert backend.incr("multi:down", 60) == 0
+    finally:
+        backend.shutdown()

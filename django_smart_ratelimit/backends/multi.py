@@ -9,6 +9,7 @@ import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from .._deprecation import deprecated, suppressed
+from ..exceptions import BackendError
 from ..messages import LOG_BACKEND_INIT_FAILED
 from .base import BaseBackend
 from .factory import BackendFactory
@@ -151,11 +152,14 @@ class MultiBackend(BaseBackend):
                 - health_check_interval: How often to check backend health
                 - health_check_timeout: Timeout for health checks
         """
-        # Initialize parent class with circuit breaker
+        # Initialize parent class with circuit breaker. Like the other
+        # backends, fall back to RATELIMIT_FAIL_OPEN (it used to be ignored).
+        from django_smart_ratelimit.config import get_settings as _get_settings
+
         super().__init__(
             enable_circuit_breaker=enable_circuit_breaker,
             circuit_breaker_config=circuit_breaker_config,
-            fail_open=fail_open,
+            fail_open=fail_open or _get_settings().fail_open,
             **kwargs,
         )
 
@@ -420,6 +424,20 @@ class MultiBackend(BaseBackend):
                 self._mark_unhealthy(backend)
                 continue
 
+        if not attempted_backends:
+            # Every backend was marked unhealthy, so none was tried. One
+            # transient error used to make every call fail until the next health
+            # check; try them anyway, in order.
+            for name, backend in ordered_backends:
+                try:
+                    result = getattr(backend, method_name)(*args, **kwargs)
+                except Exception as e:
+                    attempted_backends.append(name)
+                    last_exception = e
+                    continue
+                self._mark_healthy(backend)
+                return result
+
         # All backends failed
         error_msg = (
             f"All backends failed for {method_name}. Attempted: {attempted_backends}"
@@ -441,7 +459,7 @@ class MultiBackend(BaseBackend):
             if allowed:
                 # Return a "success" value appropriate for the method
                 if method_name == "incr":
-                    return 1  # Allow one request
+                    return 0  # Same fail-open count as every other backend
                 elif method_name == "get_count":
                     return 0  # Assume 0 count
                 elif method_name == "get_reset_time":
@@ -464,8 +482,9 @@ class MultiBackend(BaseBackend):
                 return None
 
             raise last_exception
-        else:
-            raise RuntimeError(error_msg)
+        # Only reachable with no backends configured; BackendError, unlike the
+        # RuntimeError it replaces, goes through the usual error handling.
+        raise BackendError(error_msg)
 
     def incr(self, key: str, period: int) -> int:
         """

@@ -6,6 +6,8 @@ rate limiting with automatic cleanup of expired entries.
 """
 
 import logging
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -117,8 +119,37 @@ class MongoDBBackend(BaseBackend):
         self._counter_collection = None
 
         # Initialize connection and collections
+        self._next_connect_attempt = 0.0
+        self._connect_lock = threading.Lock()
         self._connect()
         self._setup_collections()
+        if self._collection is None:
+            # Failed open at startup: retry on use, spaced out (see
+            # _ensure_connected) instead of staying disabled until restart.
+            self._next_connect_attempt = time.monotonic() + self.RECONNECT_INTERVAL
+
+    # Seconds between connection attempts while MongoDB was down at startup.
+    RECONNECT_INTERVAL = 5.0
+
+    def _ensure_connected(self) -> bool:
+        """Connect if the startup connection failed; return whether connected."""
+        if self._collection is not None:
+            return True
+        now = time.monotonic()
+        if now < self._next_connect_attempt:
+            return False
+        with self._connect_lock:
+            if self._collection is not None:
+                return True
+            self._next_connect_attempt = now + self.RECONNECT_INTERVAL
+            try:
+                self._connect()
+                if self._collection is not None:
+                    self._setup_collections()
+            except Exception as e:  # _connect raises when failing closed
+                logger.warning(f"MongoDB still unreachable: {e}")
+                self._collection = None
+        return self._collection is not None
 
     def _connect(self) -> None:
         """Establish MongoDB connection."""
@@ -269,7 +300,7 @@ class MongoDBBackend(BaseBackend):
         under heavy concurrency should run a replica set and wrap these calls in
         a session transaction.
         """
-        if self._collection is None:
+        if not self._ensure_connected():
             raise ImproperlyConfigured("MongoDB collection not initialized")
 
         now = get_current_datetime()
@@ -368,7 +399,7 @@ class MongoDBBackend(BaseBackend):
             Current count after increment
         """
         try:
-            if self._collection is None:
+            if not self._ensure_connected():
                 raise ImproperlyConfigured("MongoDB backend not properly initialized")
 
             if self.config["algorithm"] == "fixed_window":
@@ -392,7 +423,7 @@ class MongoDBBackend(BaseBackend):
         Returns:
             Current count (0 if key doesn't exist)
         """
-        if self._collection is None:
+        if not self._ensure_connected():
             return 0
 
         try:
@@ -429,7 +460,7 @@ class MongoDBBackend(BaseBackend):
         Returns:
             Unix timestamp when key expires, or None if key doesn't exist
         """
-        if self._collection is None:
+        if not self._ensure_connected():
             return None
 
         try:
@@ -475,7 +506,7 @@ class MongoDBBackend(BaseBackend):
         Args:
             key: The rate limit key to reset
         """
-        if self._collection is None or self._counter_collection is None:
+        if not self._ensure_connected() or self._counter_collection is None:
             return
 
         try:

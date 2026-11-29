@@ -6,6 +6,7 @@ rate limiting with high performance and accuracy.
 """
 
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from django.core.exceptions import ImproperlyConfigured
@@ -141,7 +142,9 @@ class RedisBackend(BaseBackend):
             if refill_rate > 0 then
                 time_to_refill = (bucket_size - remaining_tokens) / refill_rate
             end
-            return {1, remaining_tokens, bucket_size, refill_rate, time_to_refill}
+            return {1, math.floor(remaining_tokens * 1000 + 0.5), bucket_size,
+                    math.floor(refill_rate * 1000 + 0.5),
+                    math.floor(time_to_refill * 1000 + 0.5)}
         else
             -- Update last_refill time even if request is denied
             redis.call('HMSET', key, 'tokens', current_tokens, 'last_refill',
@@ -153,7 +156,9 @@ class RedisBackend(BaseBackend):
             if refill_rate > 0 then
                 time_to_refill = (tokens_requested - current_tokens) / refill_rate
             end
-            return {0, current_tokens, bucket_size, refill_rate, time_to_refill}
+            return {0, math.floor(current_tokens * 1000 + 0.5), bucket_size,
+                    math.floor(refill_rate * 1000 + 0.5),
+                    math.floor(time_to_refill * 1000 + 0.5)}
         end
     """  # nosec B105
 
@@ -180,7 +185,10 @@ class RedisBackend(BaseBackend):
         if refill_rate > 0 then
             time_to_refill = math.max(0, (bucket_size - current_tokens) / refill_rate)
         end
-        return {current_tokens, bucket_size, refill_rate, time_to_refill, last_refill}
+        return {math.floor(current_tokens * 1000 + 0.5), bucket_size,
+                math.floor(refill_rate * 1000 + 0.5),
+                math.floor(time_to_refill * 1000 + 0.5),
+                math.floor(last_refill * 1000 + 0.5)}
     """  # nosec B105
 
     # Lua script for an atomic leaky bucket check. The bucket
@@ -328,6 +336,10 @@ class RedisBackend(BaseBackend):
         # Extract URL if present, otherwise use config
         url = kwargs.get("url") or redis_config.get("url")
 
+        # Kept so a backend whose startup connection failed can retry later.
+        self._url = url
+        self._next_connect_attempt = 0.0
+        self._connect_lock = threading.Lock()
         try:
             # Get or create connection pool
             config = self.config.copy()
@@ -346,10 +358,28 @@ class RedisBackend(BaseBackend):
                     level="error",
                 )
                 self.redis = None
+                self._next_connect_attempt = time.monotonic() + self.RECONNECT_INTERVAL
             else:
                 raise ImproperlyConfigured(f"Cannot connect to Redis: {e}") from e
 
-        # Load and cache Lua scripts using utility
+        self._load_scripts()
+
+        # Configuration
+        self.algorithm = settings.default_algorithm
+        self.key_prefix = settings.key_prefix
+
+        # Log initialization
+        log_backend_operation(
+            "redis_init",
+            f"Redis backend initialized with {self.algorithm} algorithm",
+            level="info",
+        )
+
+    # Seconds between connection attempts while Redis was down at startup.
+    RECONNECT_INTERVAL = 5.0
+
+    def _load_scripts(self) -> None:
+        """Load and cache the Lua scripts (empty SHAs while disconnected)."""
         if self.redis:
             self.sliding_window_sha = self._load_script(self.SLIDING_WINDOW_SCRIPT)
             self.fixed_window_sha = self._load_script(self.FIXED_WINDOW_SCRIPT)
@@ -376,16 +406,39 @@ class RedisBackend(BaseBackend):
             )
             self.concurrency_acquire_sha = ""  # nosec B105 - SHA cache init
 
-        # Configuration
-        self.algorithm = settings.default_algorithm
-        self.key_prefix = settings.key_prefix
+    def _ensure_client(self) -> bool:
+        """Connect if the startup connection failed; return whether connected.
 
-        # Log initialization
-        log_backend_operation(
-            "redis_init",
-            f"Redis backend initialized with {self.algorithm} algorithm",
-            level="info",
-        )
+        Without this, a backend that failed open at startup stayed disabled
+        until the process restarted. Attempts are spaced RECONNECT_INTERVAL
+        apart, so an outage costs at most one connection try per interval.
+        """
+        if self.redis is not None:
+            return True
+        now = time.monotonic()
+        if now < self._next_connect_attempt:
+            return False
+        with self._connect_lock:
+            if self.redis is not None:
+                return True
+            self._next_connect_attempt = now + self.RECONNECT_INTERVAL
+            try:
+                if getattr(self, "_pool", None) is None:
+                    config = self.config.copy()
+                    config.pop("url", None)
+                    self._pool = self._get_or_create_pool(self._url, **config)
+                self.init_client()
+                self._check_connection(raise_exception=True)
+                self._load_scripts()
+            except Exception as e:
+                self.redis = None
+                log_backend_operation(
+                    "redis_reconnect_failed",
+                    f"Redis still unreachable: {e}",
+                    level="warning",
+                )
+                return False
+        return True
 
     def init_client(self) -> None:
         """Initialize Redis client."""
@@ -441,7 +494,7 @@ class RedisBackend(BaseBackend):
 
     def _execute_with_retry(self, operation: Callable, max_retries: int = 3) -> Any:
         """Execute Redis operation with retry and reconnection."""
-        if self.redis is None:
+        if self.redis is None and not self._ensure_client():
             if self.fail_open:
                 return None  # Or handled by caller?
             raise BackendError("Redis client is not initialized")
@@ -484,7 +537,7 @@ class RedisBackend(BaseBackend):
         *args: Any,
     ) -> Any:
         """Evaluate a cached Lua script, reloading on NoScriptError."""
-        if self.redis is None:
+        if self.redis is None and not self._ensure_client():
             if self.fail_open:
                 return 0  # Or appropriate safe value?
             raise ImproperlyConfigured("Redis client is not initialized")
@@ -726,11 +779,13 @@ class RedisBackend(BaseBackend):
                 current_time,
             )
 
+            # Fractional values come back scaled by 1000: Redis truncates Lua
+            # numbers to integers, which turned a refill rate below 1/s into 0.
             is_allowed = bool(result[0])
-            tokens_remaining = float(result[1])
+            tokens_remaining = int(result[1]) / 1000
             bucket_size_returned = int(result[2])
-            refill_rate_returned = float(result[3])
-            time_to_refill = float(result[4])
+            refill_rate_returned = int(result[3]) / 1000
+            time_to_refill = int(result[4]) / 1000
 
             # Format metadata using utility
             metadata = format_token_bucket_metadata(
@@ -798,11 +853,12 @@ class RedisBackend(BaseBackend):
                 current_time,
             )
 
-            tokens_remaining = float(result[0])
+            # Scaled by 1000 in the script (see token_bucket_check).
+            tokens_remaining = int(result[0]) / 1000
             bucket_size_returned = int(result[1])
-            refill_rate_returned = float(result[2])
-            time_to_refill = float(result[3])
-            last_refill = float(result[4])
+            refill_rate_returned = int(result[2]) / 1000
+            time_to_refill = int(result[3]) / 1000
+            last_refill = int(result[4]) / 1000
 
             # Format metadata using utility
             return format_token_bucket_metadata(
@@ -1003,7 +1059,7 @@ class RedisBackend(BaseBackend):
         Returns:
             List of (allowed, metadata) tuples
         """
-        if not self.redis:
+        if not self.redis and not self._ensure_client():
             return super().check_batch(checks)
 
         results = []
