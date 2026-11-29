@@ -43,6 +43,8 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Find offenders over the threshold and (unless dry-run) alert."""
+        from django.conf import settings
+
         from django_smart_ratelimit.analytics import (
             find_alertable_offenders,
             send_offender_alerts,
@@ -52,6 +54,9 @@ class Command(BaseCommand):
         threshold = options["threshold"]
 
         if options["dry_run"]:
+            # The dry run ignored RATELIMIT_ALERT_THRESHOLD; the real run uses it.
+            if threshold is None:
+                threshold = getattr(settings, "RATELIMIT_ALERT_THRESHOLD", None)
             if not threshold:
                 self.stdout.write(
                     self.style.WARNING(

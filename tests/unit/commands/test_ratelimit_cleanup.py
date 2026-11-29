@@ -471,3 +471,80 @@ class TestRatelimitCleanupMixedState:
         assert RateLimitCounter.objects.count() == 3
         assert RateLimitEntry.objects.count() == 4
         assert RateLimitTokenBucket.objects.count() == 2
+
+
+# ---------------------------------------------------------------------------
+# Validation, dry-run counts, errors and event retention (audit F7)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("days", ["0", "-1"])
+def test_non_positive_stale_days_is_rejected(days, active_buckets):
+    """A --stale-days of 0 or less deleted live token and leaky buckets."""
+    from django.core.management.base import CommandError
+
+    from django_smart_ratelimit.models import RateLimitTokenBucket
+
+    before = RateLimitTokenBucket.objects.count()
+    with pytest.raises(CommandError, match="--stale-days"):
+        call_command("ratelimit_cleanup", f"--stale-days={days}", stdout=StringIO())
+    assert RateLimitTokenBucket.objects.count() == before
+
+
+def test_dry_run_reports_what_it_would_delete(expired_counters):
+    """The dry run printed "Would delete 0 (found 5)"."""
+    out = StringIO()
+    call_command("ratelimit_cleanup", "--dry-run", stdout=out)
+    assert "Counters:      Would delete 5 (found 5)" in out.getvalue()
+
+
+def test_a_failed_step_makes_the_command_fail(db):
+    """Errors were printed but the command exited 0, hiding them from cron."""
+    from unittest.mock import patch
+
+    from django.core.management.base import CommandError
+
+    from django_smart_ratelimit.management.commands import ratelimit_cleanup
+
+    out = StringIO()
+    with patch.object(
+        ratelimit_cleanup.Command,
+        "_cleanup_counters",
+        side_effect=RuntimeError("table locked"),
+    ):
+        with pytest.raises(CommandError, match="table locked"):
+            call_command("ratelimit_cleanup", "--json", stdout=out)
+    assert json.loads(out.getvalue())["errors"] == [
+        "Counter cleanup error: table locked"
+    ]
+
+
+def test_events_days_purges_old_events(db):
+    """Old RateLimitEvent rows were never purged by the command."""
+    from django_smart_ratelimit.models import RateLimitEvent
+
+    def event(age_days):
+        row = RateLimitEvent.objects.create(
+            key="ip:192.0.2.1", path="/", method="GET", allowed=True, count=1, limit=5
+        )
+        RateLimitEvent.objects.filter(pk=row.pk).update(
+            timestamp=timezone.now() - timedelta(days=age_days)
+        )
+
+    event(40)
+    event(40)
+    event(1)
+    out = StringIO()
+    call_command("ratelimit_cleanup", "--events-days=30", "--dry-run", stdout=out)
+    assert "Events:        Would delete 2 (found 2)" in out.getvalue()
+    assert RateLimitEvent.objects.count() == 3
+
+    out = StringIO()
+    call_command("ratelimit_cleanup", "--events-days=30", "--json", stdout=out)
+    assert json.loads(out.getvalue())["events"] == {"found": 2, "deleted": 2}
+    assert RateLimitEvent.objects.count() == 1
+
+    # Without the option, events are kept, as before.
+    event(40)
+    call_command("ratelimit_cleanup", stdout=StringIO())
+    assert RateLimitEvent.objects.count() == 2

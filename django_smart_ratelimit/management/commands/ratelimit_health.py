@@ -3,7 +3,7 @@
 from argparse import ArgumentParser
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from django_smart_ratelimit import get_backend
 
@@ -55,15 +55,16 @@ class Command(BaseCommand):
         verbose: bool = bool(options.get("verbose", False))
         json_output: bool = bool(options.get("json", False))
 
+        healthy = False
         try:
             backend = get_backend()
 
             if hasattr(backend, "get_backend_status"):
                 # Multi-backend
-                self.check_multi_backend(backend, verbose, json_output)
+                healthy = self.check_multi_backend(backend, verbose, json_output)
             else:
                 # Single backend
-                self.check_single_backend(backend, verbose, json_output)
+                healthy = self.check_single_backend(backend, verbose, json_output)
 
         except Exception as e:
             if json_output:
@@ -73,11 +74,15 @@ class Command(BaseCommand):
                 self.stdout.write(json.dumps(output, indent=2))
             else:
                 self.stdout.write(self.style.ERROR(f"Failed to get backend: {e}"))
-            return
+
+        # The command always exited 0, so a probe or monitor running it (as
+        # docs/deployment.md suggests) never saw a failure.
+        if not healthy:
+            raise CommandError("Rate limiting backend is unhealthy")
 
     def check_single_backend(
         self, backend: Any, verbose: bool, json_output: bool
-    ) -> None:
+    ) -> bool:
         """Check health of a single backend."""
         try:
             if hasattr(backend, "health_check"):
@@ -186,14 +191,16 @@ class Command(BaseCommand):
                                 self.stdout.write(f"  Stats Error: {e}")
                     except ImportError:
                         self.stdout.write("  Warning: pymongo not installed")
+        return healthy
 
     def check_multi_backend(
         self, backend: Any, verbose: bool, json_output: bool
-    ) -> None:
+    ) -> bool:
         """Check health of a multi-backend."""
         try:
             status = backend.get_backend_status()
             stats = backend.get_stats()
+            healthy = bool(stats["healthy_backends"] > 0)
 
             if json_output:
                 import json
@@ -202,7 +209,7 @@ class Command(BaseCommand):
                     "type": "multi-backend",
                     "stats": stats,
                     "backends": status,
-                    "healthy": stats["healthy_backends"] > 0,
+                    "healthy": healthy,
                 }
                 self.stdout.write(json.dumps(output, indent=2))
             else:
@@ -232,3 +239,5 @@ class Command(BaseCommand):
                 self.stdout.write(
                     self.style.ERROR(f"Failed to check multi-backend: {e}")
                 )
+            return False
+        return healthy

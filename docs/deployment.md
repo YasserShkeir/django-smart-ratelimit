@@ -109,8 +109,9 @@ Cloudflare set `CF-Connecting-IP`; do not accept it from arbitrary sources.
 ### 5. Monitoring
 
 Use the management command `python manage.py ratelimit_health` in your Kubernetes probes or
-health-check endpoints to verify the rate limiter is operational (add `--json` for
-machine-readable output, `--verbose` for per-backend detail). Use
+health-check endpoints to verify the rate limiter is operational: it exits with
+status 1 when the backend is unhealthy (add `--json` for machine-readable output,
+`--verbose` for per-backend detail). Use
 `python manage.py ratelimit_cleanup` to prune expired entries on backends that need it.
 
 ## Performance Tuning

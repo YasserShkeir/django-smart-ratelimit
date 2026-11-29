@@ -162,6 +162,9 @@ python manage.py ratelimit_cleanup --batch-size=500
 # Treat buckets unused for 14 days as stale (default: 7)
 python manage.py ratelimit_cleanup --stale-days=14
 
+# Also delete logged RateLimitEvent rows older than 30 days (default: kept)
+python manage.py ratelimit_cleanup --events-days=30
+
 # Machine-readable output for monitoring
 python manage.py ratelimit_cleanup --json
 
@@ -169,7 +172,10 @@ python manage.py ratelimit_cleanup --json
 python manage.py ratelimit_cleanup --verbose
 ```
 
-`--batch-size` must be a positive integer; the command errors otherwise.
+`--batch-size`, `--stale-days` and `--events-days` must be positive integers;
+the command errors otherwise. A dry run reports how many rows each step would
+delete. If any step fails, the command prints the summary and then exits with
+status 1, so cron and CI can see it.
 
 #### Scheduling it
 

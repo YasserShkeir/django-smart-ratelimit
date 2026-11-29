@@ -30,6 +30,9 @@ class Command(BaseCommand):
         # Clean up stale buckets older than 14 days
         python manage.py ratelimit_cleanup --stale-days=14
 
+        # Also delete logged rate-limit events older than 30 days
+        python manage.py ratelimit_cleanup --events-days=30
+
         # JSON output for monitoring/automation
         python manage.py ratelimit_cleanup --json
 
@@ -59,6 +62,15 @@ class Command(BaseCommand):
             help="Delete token/leaky buckets not updated in this many days (default: 7)",
         )
         parser.add_argument(
+            "--events-days",
+            type=int,
+            default=None,
+            help=(
+                "Also delete RateLimitEvent rows older than this many days "
+                "(default: events are kept)"
+            ),
+        )
+        parser.add_argument(
             "--json",
             action="store_true",
             help="Output results in JSON format",
@@ -74,6 +86,7 @@ class Command(BaseCommand):
         batch_size: int = options.get("batch_size", 1000)
         dry_run: bool = options.get("dry_run", False)
         stale_days: int = options.get("stale_days", 7)
+        events_days = options.get("events_days")
         json_output: bool = options.get("json", False)
         verbose: bool = options.get("verbose", False)
 
@@ -83,6 +96,12 @@ class Command(BaseCommand):
             raise CommandError(
                 f"--batch-size must be a positive integer, got {batch_size}"
             )
+        # 0 or less made every bucket "stale", deleting live token and leaky
+        # buckets (which resets their clients' limits).
+        if stale_days < 1:
+            raise CommandError(f"--stale-days must be at least 1, got {stale_days}")
+        if events_days is not None and events_days < 1:
+            raise CommandError(f"--events-days must be at least 1, got {events_days}")
 
         start_time = time.time()
 
@@ -100,6 +119,7 @@ class Command(BaseCommand):
             "entries": {"deleted": 0, "found": 0},
             "token_buckets": {"deleted": 0, "found": 0},
             "leaky_buckets": {"deleted": 0, "found": 0},
+            "events": {"deleted": 0, "found": 0},
             "errors": [],
         }
 
@@ -147,6 +167,17 @@ class Command(BaseCommand):
             if not json_output:
                 self.stdout.write(self.style.ERROR(f"Leaky bucket cleanup failed: {e}"))
 
+        # Logged events (RATELIMIT_LOG_EVENTS) were never purged.
+        if events_days is not None:
+            try:
+                results["events"] = self._cleanup_events(
+                    batch_size, events_days, dry_run, verbose, json_output
+                )
+            except Exception as e:
+                results["errors"].append(f"Event cleanup error: {e}")
+                if not json_output:
+                    self.stdout.write(self.style.ERROR(f"Event cleanup failed: {e}"))
+
         elapsed_time = time.time() - start_time
         results["elapsed_seconds"] = round(elapsed_time, 3)
 
@@ -156,12 +187,14 @@ class Command(BaseCommand):
             + results["entries"]["found"]
             + results["token_buckets"]["found"]
             + results["leaky_buckets"]["found"]
+            + results["events"]["found"]
         )
         total_deleted = (
             results["counters"]["deleted"]
             + results["entries"]["deleted"]
             + results["token_buckets"]["deleted"]
             + results["leaky_buckets"]["deleted"]
+            + results["events"]["deleted"]
         )
         results["total_found"] = total_found
         results["total_deleted"] = total_deleted
@@ -169,7 +202,40 @@ class Command(BaseCommand):
         if json_output:
             self.stdout.write(json.dumps(results, indent=2))
         else:
-            self._print_summary(results, dry_run)
+            self._print_summary(results, dry_run, events_days is not None)
+
+        # Errors used to exit 0, so cron and CI never saw a failed cleanup.
+        if results["errors"]:
+            raise CommandError(
+                f"{len(results['errors'])} cleanup step(s) failed: "
+                + "; ".join(results["errors"])
+            )
+
+    def _cleanup_events(
+        self,
+        batch_size: int,
+        events_days: int,
+        dry_run: bool,
+        verbose: bool,
+        json_output: bool,
+    ) -> Dict[str, int]:
+        """Delete logged rate-limit events older than ``events_days``."""
+        from datetime import timedelta
+
+        from django_smart_ratelimit.models import RateLimitEvent
+
+        cutoff = timezone.now() - timedelta(days=events_days)
+        found = RateLimitEvent.objects.filter(timestamp__lt=cutoff).count()
+        if not json_output and verbose:
+            self.stdout.write(
+                f"Events: Found {found} records older than {events_days} days"
+            )
+        if dry_run:
+            return {"found": found, "deleted": 0}
+        deleted = RateLimitEvent.cleanup_old(
+            older_than_days=events_days, batch_size=batch_size
+        )
+        return {"found": found, "deleted": deleted}
 
     def _cleanup_counters(
         self, batch_size: int, dry_run: bool, verbose: bool, json_output: bool
@@ -329,31 +395,32 @@ class Command(BaseCommand):
 
         return {"found": found, "deleted": deleted}
 
-    def _print_summary(self, results: Dict[str, Any], dry_run: bool) -> None:
+    def _print_summary(
+        self, results: Dict[str, Any], dry_run: bool, show_events: bool = False
+    ) -> None:
         """Print a summary of the cleanup operation."""
         self.stdout.write("")
         self.stdout.write("=" * 50)
         action = "Would delete" if dry_run else "Deleted"
+        # A dry run deletes nothing; it used to print "Would delete 0".
+        count = "found" if dry_run else "deleted"
 
-        self.stdout.write(
-            f"Counters:      {action} {results['counters']['deleted']} "
-            f"(found {results['counters']['found']})"
-        )
-        self.stdout.write(
-            f"Entries:       {action} {results['entries']['deleted']} "
-            f"(found {results['entries']['found']})"
-        )
-        self.stdout.write(
-            f"Token Buckets: {action} {results['token_buckets']['deleted']} "
-            f"(found {results['token_buckets']['found']})"
-        )
-        self.stdout.write(
-            f"Leaky Buckets: {action} {results['leaky_buckets']['deleted']} "
-            f"(found {results['leaky_buckets']['found']})"
-        )
+        rows = [
+            ("Counters:     ", "counters"),
+            ("Entries:      ", "entries"),
+            ("Token Buckets:", "token_buckets"),
+            ("Leaky Buckets:", "leaky_buckets"),
+        ]
+        if show_events:
+            rows.append(("Events:       ", "events"))
+        for label, name in rows:
+            self.stdout.write(
+                f"{label} {action} {results[name][count]} "
+                f"(found {results[name]['found']})"
+            )
         self.stdout.write("=" * 50)
         self.stdout.write(
-            f"Total: {action} {results['total_deleted']} records "
+            f"Total: {action} {results['total_' + count]} records "
             f"in {results['elapsed_seconds']:.3f}s"
         )
 

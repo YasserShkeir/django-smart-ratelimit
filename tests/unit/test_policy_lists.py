@@ -856,3 +856,69 @@ class URLBackedIPListHardeningTests(SimpleTestCase):
         ip_list = URLBackedIPList("https://example.com/ips.txt")
         self.assertFalse(ip_list.load_failed)
         self.assertTrue(ip_list.contains("10.0.0.1"))
+
+
+# ---------------------------------------------------------------------------
+# Failed reloads back off; lookups do not wait for a reload (audit F6)
+# ---------------------------------------------------------------------------
+
+
+def test_failed_url_fetch_is_not_retried_on_every_lookup():
+    """After a failed fetch every contains() fetched again, synchronously:
+    101 fetches for one init and 100 lookups.
+    """
+    with patch.object(
+        URLBackedIPList, "_fetch_url", side_effect=ValueError("feed down")
+    ) as fetch:
+        ip_list = URLBackedIPList("https://example.com/ips.txt")
+        for _ in range(100):
+            ip_list.contains("10.0.0.1")
+    assert fetch.call_count == 1
+
+
+def test_missing_file_is_not_reread_on_every_lookup():
+    """The file-backed list had the same pattern."""
+    ip_list = FileBackedIPList("/nonexistent/ratelimit/ips.txt")
+    with patch.object(FileBackedIPList, "_read_file") as read:
+        for _ in range(100):
+            ip_list.contains("10.0.0.1")
+    assert read.call_count == 0
+
+
+def test_failed_reload_is_retried_after_the_backoff():
+    """The retry comes back: here the second attempt succeeds."""
+    with patch.object(URLBackedIPList, "_fetch_url") as fetch:
+        fetch.side_effect = [ValueError("feed down"), ["10.0.0.0/8"]]
+        ip_list = URLBackedIPList("https://example.com/ips.txt")
+        assert ip_list.load_failed is True
+        ip_list._next_attempt = 0.0  # the backoff has elapsed
+        assert ip_list.contains("10.0.0.1") is True
+    assert ip_list.load_failed is False
+    assert fetch.call_count == 2
+
+
+def test_lookups_use_the_current_list_while_a_reload_is_in_flight():
+    """The fetch ran while holding the list's lock, so every lookup waited
+    for it (up to http_timeout, 10 s by default).
+    """
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow_fetch():
+        started.set()
+        release.wait(5)
+        return ["10.0.0.0/8"]
+
+    with patch.object(URLBackedIPList, "_fetch_url", return_value=["10.0.0.0/8"]):
+        ip_list = URLBackedIPList("https://example.com/ips.txt", refresh_interval=60)
+    ip_list.last_refresh = 0.0  # due for a reload
+    with patch.object(URLBackedIPList, "_fetch_url", side_effect=slow_fetch):
+        reloader = threading.Thread(target=ip_list.contains, args=("10.0.0.1",))
+        reloader.start()
+        assert started.wait(5)
+        began = time.monotonic()
+        assert ip_list.contains("10.0.0.1") is True
+        waited = time.monotonic() - began
+        release.set()
+        reloader.join(5)
+    assert waited < 1.0

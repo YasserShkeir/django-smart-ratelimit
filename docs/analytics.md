@@ -295,17 +295,12 @@ deleted = RateLimitEvent.cleanup_old(older_than_days=30)
 RateLimitEvent.cleanup_old(older_than_days=7, batch_size=500)
 ```
 
-Schedule it from cron or Celery beat, for example via a tiny management command
-or a `manage.py shell -c` invocation:
+Schedule it from cron or Celery beat. The `ratelimit_cleanup` command does it
+with `--events-days` (without that option it leaves `RateLimitEvent` alone):
 
 ```cron
-0 3 * * * /path/to/venv/bin/python /path/to/manage.py shell -c "from django_smart_ratelimit.models import RateLimitEvent; RateLimitEvent.cleanup_old(older_than_days=30)"
+0 3 * * * /path/to/venv/bin/python /path/to/manage.py ratelimit_cleanup --events-days=30
 ```
-
-> **Note:** the `ratelimit_cleanup` management command prunes the rate-limit
-> *state* tables (counters, sliding-window entries, token/leaky buckets) — it
-> does **not** touch `RateLimitEvent`. Use `RateLimitEvent.cleanup_old()` to
-> prune the analytics log.
 
 ## See Also
 
