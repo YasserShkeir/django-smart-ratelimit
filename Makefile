@@ -1,208 +1,88 @@
-.PHONY: help install test test-fast test-quick test-parallel lint format clean build upload docs current-version check-versions release release-patch release-minor release-major ci-check ci-check-fast tox tox-fast tox-parallel tox-full test-docker test-docker-parallel
+.PHONY: help install dev test test-cov lint format security ci-check tox docs build clean upload upload-test current-version check-versions release
 
-# Python environment
-PYTHON := ./run_with_venv.sh python
-PIP := ./run_with_venv.sh pip
-PYTEST := ./run_with_venv.sh pytest
-TOX := ./run_with_venv.sh tox
-MYPY := ./run_with_venv.sh mypy
-PRECOMMIT := ./run_with_venv.sh pre-commit
-BANDIT := ./run_with_venv.sh bandit
-
-help:
-	@echo "Available commands:"
-	@echo ""
-	@echo "  ${CYAN}Testing Commands:${NC}"
-	@echo "    test              Run tests with coverage"
-	@echo "    test-quick        Run tests without HTML coverage report"
-	@echo "    test-fast         Run tests skipping benchmarks and slow tests (fastest)"
-	@echo "    test-parallel     Run tests in parallel using all CPU cores"
-	@echo ""
-	@echo "  ${CYAN}Multi-Version Testing:${NC}"
-	@echo "    tox               Run tox sequentially (all Python/Django versions)"
-	@echo "    tox-fast          Run tox in parallel, skip slow tests (RECOMMENDED)"
-	@echo "    tox-parallel      Run tox with live table display (prettified output)"
-	@echo "    tox-full          Run ALL tests including benchmarks (slowest)"
-	@echo ""
-	@echo "  ${CYAN}Docker Matrix Testing:${NC}"
-	@echo "    test-docker           Run Docker matrix sequentially"
-	@echo "    test-docker-parallel  Run Docker matrix with live table display"
-	@echo ""
-	@echo "  ${CYAN}Quality & CI:${NC}"
-	@echo "    lint            Run linting checks (pre-commit hooks)"
-	@echo "    format          Format code with black and isort"
-	@echo "    ci-check        Run all CI checks locally"
-	@echo "    ci-check-fast   Run CI checks skipping slow tests (faster)"
-	@echo ""
-	@echo "  ${CYAN}Build & Release:${NC}"
-	@echo "    install         Install package and dev dependencies"
-	@echo "    build           Build package"
-	@echo "    upload          Upload to PyPI"
-	@echo "    release         Release new version"
-	@echo "    clean           Remove build artifacts"
+# Commands run in whatever environment is active (a virtualenv with
+# `make install` done). The test commands are the ones CI runs.
+PYTHON ?= python
+TEST_ARGS ?= -m "not benchmark"
 
 CYAN := \033[0;36m
 NC := \033[0m
 
+help:
+	@echo "Available commands:"
+	@echo ""
+	@echo "  $(CYAN)Setup:$(NC)"
+	@echo "    install         Install the package with every extra and the dev tools"
+	@echo "    dev             install, then the pre-commit hooks"
+	@echo ""
+	@echo "  $(CYAN)Testing:$(NC)"
+	@echo "    test            Run the suite as CI does: pytest -m \"not benchmark\""
+	@echo "    test-cov        The same, under coverage, with CI's 80% gate"
+	@echo "    tox             The same command across the tox Python/Django envs"
+	@echo ""
+	@echo "  $(CYAN)Quality:$(NC)"
+	@echo "    lint            pre-commit run --all-files (black, isort, flake8, mypy, ...)"
+	@echo "    format          black + isort"
+	@echo "    security        bandit and pip-audit"
+	@echo "    ci-check        lint, security and test-cov"
+	@echo "    docs            mkdocs build --strict"
+	@echo ""
+	@echo "  $(CYAN)Build & release:$(NC)"
+	@echo "    build           Build the sdist and wheel and run twine check"
+	@echo "    release         Release a new version (see RELEASE_GUIDE.md)"
+	@echo "    clean           Remove build artifacts"
+	@echo ""
+	@echo "  The e2e tests use live Redis, MongoDB and Memcached when they are"
+	@echo "  reachable and skip them otherwise. They flush the Redis database they"
+	@echo "  use (db 15 unless REDIS_URL says otherwise): see CONTRIBUTING.md."
+
 install:
-	$(PIP) install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[all,dev]"
+
+dev: install
+	pre-commit install
+	pre-commit install --hook-type commit-msg
 
 test:
-	$(PYTEST) --cov=django_smart_ratelimit --cov-report=html --cov-report=term-missing
+	$(PYTHON) -m pytest $(TEST_ARGS)
 
-test-quick:
-	$(PYTEST) --cov=django_smart_ratelimit --cov-report=term-missing
-
-# Parallel test execution (faster, uses all CPU cores)
-test-parallel:
-	$(PYTEST) -n auto --dist loadgroup --cov=django_smart_ratelimit --cov-report=term-missing
-
-# Fast tests - skip benchmarks and slow tests
-test-fast:
-	$(PYTEST) -n auto -m "not benchmark and not slow" --ignore=tests/performance --cov=django_smart_ratelimit --cov-report=term-missing -q
-
-test-docker:
-	./run_local_matrix.sh
-
-# Parallel docker matrix with live table display
-test-docker-parallel:
-	$(PYTHON) run_parallel_tests.py docker
+test-cov:
+	$(PYTHON) -m coverage run --branch -m pytest $(TEST_ARGS)
+	$(PYTHON) -m coverage report --fail-under=80
 
 tox:
-	$(TOX)
-
-# Fast parallel tox (RECOMMENDED) - skips slow tests, parallel execution
-tox-fast:
-	$(TOX) --parallel auto --parallel-live
-
-# Parallel tox with prettified live table display
-tox-parallel:
-	$(PYTHON) run_parallel_tests.py tox --fast
-
-# Full tox run including all benchmarks (slowest)
-tox-full:
-	$(TOX) --parallel auto --parallel-live -- -m ""
+	tox
 
 lint:
-	$(PRECOMMIT) run --all-files
+	pre-commit run --all-files
 
 format:
-	@echo "Formatting Python files with black and isort..."
 	$(PYTHON) -m black .
 	$(PYTHON) -m isort .
-	@echo "Fixing whitespace and line endings in all files..."
-	$(PRECOMMIT) run trailing-whitespace --all-files || true
-	$(PRECOMMIT) run end-of-file-fixer --all-files || true
 
-clean:
-	rm -rf build/
-	rm -rf dist/
-	rm -rf *.egg-info/
-	rm -rf htmlcov/
-	rm -rf .coverage
-	rm -rf .pytest_cache/
-	rm -rf .mypy_cache/
-	find . -type d -name __pycache__ -exec rm -rf {} +
-	find . -type f -name "*.pyc" -delete
+security:
+	bandit -r django_smart_ratelimit/
+	pip-audit
+
+ci-check: lint security test-cov
+
+docs:
+	mkdocs build --strict
 
 build: clean
-	python -m build
+	$(PYTHON) -m build
+	$(PYTHON) -m twine check dist/*
+
+clean:
+	rm -rf build/ dist/ site/ *.egg-info/ htmlcov/ .coverage .pytest_cache/ .mypy_cache/
+	find . -type d -name __pycache__ -exec rm -rf {} +
+	find . -type f -name "*.pyc" -delete
 
 upload: build
 	twine upload dist/*
 
 upload-test: build
 	twine upload --repository testpypi dist/*
-
-docs:
-	@echo "Documentation is in docs/ directory"
-	@echo "README.md contains the main documentation"
-
-dev: install
-	@echo "Installing pre-commit hooks..."
-	$(PRECOMMIT) install
-	$(PRECOMMIT) install --hook-type commit-msg
-	@echo "Development environment setup complete!"
-	@echo "Run 'make test' to run tests"
-	@echo "Run 'make lint' to check code quality"
-
-# Check if Redis is running
-redis-check:
-	@redis-cli ping > /dev/null 2>&1 && echo "Redis is running" || echo "Redis is not running"
-
-# Run tests with different Django versions
-test-django-32:
-	pip install "Django>=3.2,<3.3"
-	pytest
-
-test-django-42:
-	pip install "Django>=4.2,<4.3"
-	pytest
-
-test-django-50:
-	pip install "Django>=5.0,<5.1"
-	pytest
-
-# Security checks
-security:
-	safety check
-	bandit -r django_smart_ratelimit/
-
-# Pre-commit hooks
-pre-commit:
-	pre-commit run --all-files
-
-# Run all CI checks locally (matches GitHub Actions CI)
-ci-check:
-	@echo "=========================================="
-	@echo "Running all CI checks locally..."
-	@echo "=========================================="
-	@echo ""
-	@echo "1️⃣  Running pre-commit hooks (lint)..."
-	@echo "------------------------------------------"
-	$(PRECOMMIT) run --all-files
-	@echo ""
-	@echo "2️⃣  Running type checks (mypy)..."
-	@echo "------------------------------------------"
-	$(MYPY) django_smart_ratelimit
-	@echo ""
-	@echo "3️⃣  Running security checks (bandit)..."
-	@echo "------------------------------------------"
-	$(BANDIT) -r django_smart_ratelimit/
-	@echo ""
-	@echo "4️⃣  Running tests with coverage..."
-	@echo "------------------------------------------"
-	$(PYTEST) --cov=django_smart_ratelimit --cov-report=term-missing -q
-	@echo ""
-	@echo "=========================================="
-	@echo "✅ All CI checks passed!"
-	@echo "=========================================="
-
-# Fast CI check - skips slow tests and benchmarks (much faster for development)
-ci-check-fast:
-	@echo "=========================================="
-	@echo "Running FAST CI checks (skipping slow tests)..."
-	@echo "=========================================="
-	@echo ""
-	@echo "1️⃣  Running pre-commit hooks (lint)..."
-	@echo "------------------------------------------"
-	$(PRECOMMIT) run --all-files
-	@echo ""
-	@echo "2️⃣  Running type checks (mypy)..."
-	@echo "------------------------------------------"
-	$(MYPY) django_smart_ratelimit
-	@echo ""
-	@echo "3️⃣  Running security checks (bandit)..."
-	@echo "------------------------------------------"
-	$(BANDIT) -r django_smart_ratelimit/
-	@echo ""
-	@echo "4️⃣  Running FAST tests (no benchmarks)..."
-	@echo "------------------------------------------"
-	$(PYTEST) -n auto -m "not benchmark and not slow" --ignore=tests/performance --cov=django_smart_ratelimit --cov-report=term-missing -q
-	@echo ""
-	@echo "=========================================="
-	@echo "✅ All fast CI checks passed!"
-	@echo "=========================================="
 
 # Get current version
 current-version:

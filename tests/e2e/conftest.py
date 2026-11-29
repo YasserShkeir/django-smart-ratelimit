@@ -55,6 +55,28 @@ def _host_port(env_var, default_host, default_port):
 
 
 REDIS_HOST, REDIS_PORT = _host_port("REDIS_URL", "localhost", 6379)
+
+
+def _redis_db():
+    """The Redis database the suite writes to and flushes after each test.
+
+    REDIS_URL's database when it is set (CI uses /0); otherwise REDIS_DB, else
+    15, so a local run stays out of db 0, where a developer's own data usually
+    lives.
+    """
+    raw = os.environ.get("REDIS_URL")
+    if raw:
+        try:
+            path = urlparse(raw).path.lstrip("/")
+            return int(path) if path else 0
+        except ValueError:
+            return 0
+    return int(os.environ.get("REDIS_DB", "15"))
+
+
+REDIS_DB = _redis_db()
+# Connection settings for the live Redis, as RATELIMIT_REDIS / redis.Redis kwargs.
+REDIS_CFG = {"host": REDIS_HOST, "port": REDIS_PORT, "db": REDIS_DB}
 MONGO_HOST, MONGO_PORT = _host_port("MONGODB_URL", "localhost", 27017)
 MEMCACHED_HOST = os.environ.get("MEMCACHED_HOST", "localhost")
 MEMCACHED_PORT = int(os.environ.get("MEMCACHED_PORT", "11211"))
@@ -75,7 +97,7 @@ def redis_available():
     try:
         import redis as _redis
 
-        _redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=0).ping()
+        _redis.Redis(**REDIS_CFG).ping()
         return True
     except Exception:
         return False
@@ -164,7 +186,7 @@ def flush_store(name):
         if name in ("redis", "async_redis"):
             import redis as _redis
 
-            _redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=0).flushdb()
+            _redis.Redis(**REDIS_CFG).flushdb()
         elif name == "mongodb":
             from pymongo import MongoClient
 
@@ -190,7 +212,7 @@ def flush_store(name):
 
 
 # (short name, dotted path, settings overrides) wrapped as pytest params.
-_REDIS_CFG = {"RATELIMIT_REDIS": {"host": REDIS_HOST, "port": REDIS_PORT, "db": 0}}
+_REDIS_CFG = {"RATELIMIT_REDIS": dict(REDIS_CFG)}
 _MONGO_CFG = {
     "RATELIMIT_MONGODB": {
         "host": MONGO_HOST,
@@ -233,11 +255,11 @@ def use_backend(name):
         "memory": (MEMORY, {}),
         "redis": (
             REDIS,
-            {"RATELIMIT_REDIS": {"host": REDIS_HOST, "port": REDIS_PORT, "db": 0}},
+            {"RATELIMIT_REDIS": dict(REDIS_CFG)},
         ),
         "async_redis": (
             ASYNC_REDIS,
-            {"RATELIMIT_REDIS": {"host": REDIS_HOST, "port": REDIS_PORT, "db": 0}},
+            {"RATELIMIT_REDIS": dict(REDIS_CFG)},
         ),
         "mongodb": (
             MONGODB,

@@ -39,6 +39,7 @@ from .conftest import (  # noqa: F401  (real_backend is a pytest fixture)
     MEMORY,
     MONGODB,
     REDIS,
+    REDIS_CFG,
     exhaust,
     real_backend,
     skip_without_memcached,
@@ -217,7 +218,7 @@ def test_multi_backend_serves_through_healthy_primary():
         {
             "name": "primary-redis",
             "backend": REDIS,
-            "config": {"host": "localhost", "port": 6379, "db": 0},
+            "config": dict(REDIS_CFG),
         },
         {"name": "fallback-memory", "backend": MEMORY, "config": {}},
     ]
@@ -226,13 +227,13 @@ def test_multi_backend_serves_through_healthy_primary():
         RATELIMIT_BACKENDS=backends,
         RATELIMIT_MULTI_BACKEND_STRATEGY="first_healthy",
         RATELIMIT_HEALTH_CHECK_INTERVAL=0,
-        RATELIMIT_REDIS={"host": "localhost", "port": 6379, "db": 0},
+        RATELIMIT_REDIS=dict(REDIS_CFG),
     ):
         clear_backend_cache()
         try:
             import redis as _redis
 
-            _redis.Redis(host="localhost", port=6379, db=0).flushdb()
+            _redis.Redis(**REDIS_CFG).flushdb()
 
             backend = get_backend()
             assert isinstance(backend, MultiBackend)
@@ -246,7 +247,7 @@ def test_multi_backend_serves_through_healthy_primary():
             assert redis_backend.get_count(key, 60) == 4
         finally:
             clear_backend_cache()
-            _redis.Redis(host="localhost", port=6379, db=0).flushdb()
+            _redis.Redis(**REDIS_CFG).flushdb()
 
 
 @skip_without_redis
@@ -586,7 +587,7 @@ def test_sync_and_async_share_one_counter_fixed_window():
     """
     import redis as redis_module
 
-    redis_module.Redis(host="localhost", port=6379, db=0).flushdb()
+    redis_module.Redis(**REDIS_CFG).flushdb()
     clear_backend_cache()
     with override_settings(RATELIMIT_ALGORITHM="fixed_window"):
         sync = get_backend("redis")

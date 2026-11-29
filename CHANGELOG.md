@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The source distribution no longer includes the demo project under
+  `tests/test_project` and now includes `CHANGELOG.md`.
+- The `dev` extra installs `pip-audit` instead of `safety` and no longer
+  installs `types-redis` or `pytest-xdist`; it pulls in every runtime extra
+  through `django-smart-ratelimit[all]`.
+
 ## [4.12.2] - 2026-11-28
 
 ### Added

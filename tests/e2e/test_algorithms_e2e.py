@@ -39,6 +39,7 @@ from django_smart_ratelimit.enums import Algorithm
 from .conftest import (
     MEMORY,
     REDIS,
+    REDIS_CFG,
     exhaust,
     make_request,
     skip_without_redis,
@@ -559,7 +560,7 @@ def test_multibackend_token_bucket_falls_back_to_window():
     gains native bucket routing, update this test to assert burst semantics.
     """
     redis_module = pytest.importorskip("redis")
-    client = redis_module.Redis(host="localhost", port=6379, db=0)
+    client = redis_module.Redis(**REDIS_CFG)
     client.flushdb()
     ov = override_settings(
         RATELIMIT_BACKEND="django_smart_ratelimit.backends.multi.MultiBackend",
@@ -567,7 +568,7 @@ def test_multibackend_token_bucket_falls_back_to_window():
             {
                 "name": "primary",
                 "backend": REDIS,
-                "config": {"host": "localhost", "port": 6379, "db": 0},
+                "config": dict(REDIS_CFG),
             },
             {"name": "fallback", "backend": MEMORY, "config": {}},
         ],
@@ -670,7 +671,7 @@ def test_redis_fixed_window_429_has_reset_header():
     """
     import redis as redis_module
 
-    redis_module.Redis(host="localhost", port=6379, db=0).flushdb()
+    redis_module.Redis(**REDIS_CFG).flushdb()
     with use_backend("redis"):
         with override_settings(RATELIMIT_ALGORITHM="fixed_window"):
             from django_smart_ratelimit.backends import clear_backend_cache

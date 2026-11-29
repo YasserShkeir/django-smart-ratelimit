@@ -10,7 +10,57 @@ on:
       - "v*"
 
 jobs:
+  # Gate: a tag never publishes a build whose test suite fails. One Python /
+  # Django pair with the live services (the full matrix runs in ci.yml on the
+  # commit being tagged).
+  test:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      memcached:
+        image: memcached:alpine
+        ports:
+          - 11211:11211
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[all,dev]" "Django==5.2.*"
+
+      - name: Run tests
+        run: pytest -m "not benchmark"
+        env:
+          REDIS_URL: redis://localhost:6379/0
+          MONGODB_URL: mongodb://localhost:27017/test
+          RATELIMIT_E2E_REQUIRE_SERVICES: "1"
+
   publish:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
