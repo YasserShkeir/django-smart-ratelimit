@@ -20,6 +20,7 @@ rather than asserted with a fudge factor that would hide real over-admission.
 import asyncio
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -203,6 +204,24 @@ def test_database_sliding_window_atomic_under_concurrency():
 POSTGRES_AVAILABLE = os.environ.get("DATABASE_URL", "").startswith("postgres")
 
 
+# The fixed window is aligned to the clock, so a run that crosses a window
+# boundary splits its count between two windows (CI once saw 63 of 100 at
+# hh:mm:00 with a 60 s window). Use an hour and retry on a fresh key if the
+# run still crosses a boundary.
+_PERIOD = 3600
+
+
+def _in_one_window(prefix, run):
+    """Call ``run(key)`` until it starts and ends in the same window."""
+    for attempt in range(3):
+        key = f"{prefix}:{attempt}:{time.time_ns()}"
+        window = int(time.time()) // _PERIOD
+        run(key)
+        if int(time.time()) // _PERIOD == window:
+            return key
+    return key
+
+
 @pytest.fixture
 def database_backend():
     """Create a DatabaseBackend for testing."""
@@ -231,31 +250,33 @@ class TestPostgreSQLIntegration:
         """Test concurrent access with PostgreSQL row locking."""
         import threading
 
-        key = "postgres:concurrent:1"
-        results = []
-        lock = threading.Lock()
+        def run(key):
+            results = []
+            lock = threading.Lock()
 
-        def increment():
-            for _ in range(10):
-                count = database_backend.incr(key, 60)
-                with lock:
-                    results.append(count)
+            def increment():
+                for _ in range(10):
+                    count = database_backend.incr(key, _PERIOD)
+                    with lock:
+                        results.append(count)
 
-        threads = [threading.Thread(target=increment) for _ in range(5)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+            threads = [threading.Thread(target=increment) for _ in range(5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
 
+        key = _in_one_window("postgres:concurrent", run)
         # With proper locking, we should have exactly 50 increments
-        assert database_backend.get_count(key, 60) == 50
+        assert database_backend.get_count(key, _PERIOD) == 50
 
     def test_postgres_select_for_update(self, database_backend):
         """Test that SELECT FOR UPDATE works correctly."""
-        key = "postgres:lock:1"
 
-        # Multiple rapid requests should not lose counts
-        for _ in range(100):
-            database_backend.incr(key, 60)
+        def run(key):
+            # Multiple rapid requests should not lose counts
+            for _ in range(100):
+                database_backend.incr(key, _PERIOD)
 
-        assert database_backend.get_count(key, 60) == 100
+        key = _in_one_window("postgres:lock", run)
+        assert database_backend.get_count(key, _PERIOD) == 100
