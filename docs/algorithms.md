@@ -158,7 +158,15 @@ counting. The standalone `@aratelimit` decorator performs window counting only.
 
 ## Window Alignment
 
-Both `fixed_window` and `sliding_window` algorithms are affected by the **window alignment** setting.
+`RATELIMIT_ALIGN_WINDOW_TO_CLOCK` chooses between clock-aligned and
+first-request-aligned windows. What it changes depends on the algorithm and the
+backend:
+
+| | `fixed_window` | `sliding_window` |
+|---|---|---|
+| Redis, Memcached | follows the setting | counts the last `period` seconds; the setting changes only the reported reset time |
+| Memory | windows start at a key's first request, whatever the setting | as above |
+| Database, MongoDB | always clock-aligned, whatever the setting | as above |
 
 ### Clock-Aligned Windows (Default)
 

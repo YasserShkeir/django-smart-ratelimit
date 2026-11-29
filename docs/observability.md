@@ -215,6 +215,11 @@ RATELIMIT_STATSD = {
 
 With `ENABLED` off (the default), the exporter is a no-op.
 
+The library does not send StatsD metrics on its own: `RATELIMIT_STATSD`
+configures the client, and your code records to it (see below), for example from
+a `response_callback` or a middleware of your own. Prometheus and OpenTelemetry,
+by contrast, record rate-limit decisions automatically.
+
 ### Emitted metrics
 
 `record_request()` emits a `requests` counter (tagged `backend` and
@@ -238,6 +243,32 @@ metrics.set_backend_health("redis", healthy=True)
 > source, or send StatsD metrics to a Datadog/Graphite source. The metric names
 > above (`*_requests`, `*_requests_denied`, `*_request_duration`) are what you
 > graph.
+
+## JSON logs
+
+The library logs through the standard `logging` module under the
+`django_smart_ratelimit` logger. To ship those records as one JSON object per
+line (for ELK, Datadog, Splunk and similar), use the bundled formatter in
+Django's `LOGGING`:
+
+```python
+# settings.py
+LOGGING = {
+    "version": 1,
+    "formatters": {
+        "json": {"()": "django_smart_ratelimit.logging.JSONFormatter"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "json"},
+    },
+    "loggers": {
+        "django_smart_ratelimit": {"handlers": ["console"], "level": "INFO"},
+    },
+}
+```
+
+Each line carries `timestamp`, `logger`, `level` and `message`, plus any
+`extra` fields of the record.
 
 ## See Also
 

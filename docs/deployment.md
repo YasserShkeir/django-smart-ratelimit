@@ -33,9 +33,10 @@ In production, external services (Redis) can fail. Configure `RATELIMIT_FAIL_OPE
 RATELIMIT_FAIL_OPEN = True  # default is False (fail closed)
 ```
 
-Circuit-breaker behavior is configured with `RATELIMIT_CIRCUIT_BREAKER` (a dict), and its
-shared state can be stored via `RATELIMIT_CIRCUIT_BREAKER_STORAGE` /
-`RATELIMIT_CIRCUIT_BREAKER_REDIS_URL`.
+Circuit-breaker behavior is configured with `RATELIMIT_CIRCUIT_BREAKER` (a dict).
+The Redis backends use it, with one breaker per backend instance in process
+memory; the other backends rely on `RATELIMIT_FAIL_OPEN` alone. See
+[Error Handling](error_handling.md#circuit-breaker-protection).
 
 ### 3. Key prefixing
 

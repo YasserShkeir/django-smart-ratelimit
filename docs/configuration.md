@@ -131,6 +131,11 @@ Controls how time windows are calculated for rate limiting.
 RATELIMIT_ALIGN_WINDOW_TO_CLOCK = True
 ```
 
+Not every backend honours it: with `fixed_window`, the Redis and Memcached
+backends follow the setting, the memory backend always starts a window at a
+key's first request, and the database and MongoDB backends always align to the
+clock. See [Algorithms](algorithms.md#window-alignment).
+
 ### Clock-Aligned Windows (Default)
 
 When `RATELIMIT_ALIGN_WINDOW_TO_CLOCK = True`:
@@ -188,6 +193,13 @@ guide for the security rationale.
 
 Protects your application when backends are unhealthy.
 
+The breaker in front of storage is used by the Redis backends only (`redis`,
+`async_redis` and `redis_cluster`). The memory, database, MongoDB, Memcached and
+multi backends do not consult it; their errors go straight to
+`RATELIMIT_FAIL_OPEN`. Each backend instance keeps its own breaker in process
+memory: `RATELIMIT_CIRCUIT_BREAKER_STORAGE = "redis"` applies to breakers
+created with the `@circuit_breaker` decorator, not to the backend breakers.
+
 ```python
 # settings.py
 RATELIMIT_CIRCUIT_BREAKER = {
@@ -197,7 +209,7 @@ RATELIMIT_CIRCUIT_BREAKER = {
     'half_open_max_calls': 1,      # Test with 1 call in half-open state
 }
 
-# Storage for circuit breaker state (default: 'memory')
+# Storage for @circuit_breaker decorator state (default: 'memory')
 RATELIMIT_CIRCUIT_BREAKER_STORAGE = 'memory'
 
 # Redis URL for distributed circuit breaker state (optional)
@@ -221,11 +233,8 @@ RATELIMIT_HEALTH_CHECK_TIMEOUT = 5
 # If True, requests are allowed when the backend fails
 RATELIMIT_FAIL_OPEN = True
 
-# Log exceptions (default: True)
-RATELIMIT_LOG_EXCEPTIONS = True
-
-# Custom exception handler
-# Path to a function that takes (request, exception) and returns a response or None
+# Custom exception handler for backend errors when not failing open
+# Path to a function that takes (request, exception) and returns an HttpResponse
 RATELIMIT_EXCEPTION_HANDLER = 'myproject.utils.custom_ratelimit_handler'
 ```
 

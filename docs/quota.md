@@ -73,6 +73,7 @@ reset_quota("user:42")
 ## Examples
 
 ```python
+from django_smart_ratelimit import get_api_key_key, quota
 # Separate monthly quotas per scope for the same user.
 @quota(key="user", limit=1000, period="month", scope="exports")
 def export(request): ...
@@ -81,7 +82,8 @@ def export(request): ...
 def upload(request): ...
 
 # Weight expensive requests.
-@quota(key="api_key:{request.api_key}", limit=100000, period="month",
+# (get_api_key_key: one quota per X-API-Key header value.)
+@quota(key=get_api_key_key, limit=100000, period="month",
        cost=lambda r: 10 if r.path.startswith("/heavy") else 1)
 def api(request): ...
 

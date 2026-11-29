@@ -92,20 +92,21 @@ Limitations to be aware of:
   async path runs the algorithm check off the event loop). The standalone
   `@aratelimit` decorator still applies window counting only.
 - `leaky_bucket` via the decorator requires a backend with native leaky-bucket
-  support. The **database** backend provides this. On other backends the
+  support. The **database** and **Redis** backends provide this. On other backends the
   decorator logs a warning and falls back to standard window limiting, so do not
   assume identical leaky-bucket behavior on every backend.
 
 ### Examples
 
 ```python
-from django_smart_ratelimit import rate_limit
+from django_smart_ratelimit import get_api_key_key, rate_limit
 from django_smart_ratelimit.adaptive import create_adaptive_limiter
 from django_smart_ratelimit.enums import Algorithm, RateLimitKey
 
-# Token bucket with burst capability (sync view only)
+# Token bucket with burst capability, one bucket per X-API-Key header value
+# (falls back to the user or IP when the header is missing)
 @rate_limit(
-    key="api_key:{_request.api_key}",
+    key=get_api_key_key,
     rate="10/m",
     algorithm=Algorithm.TOKEN_BUCKET,
     algorithm_config={"bucket_size": 20},

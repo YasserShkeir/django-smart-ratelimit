@@ -34,11 +34,12 @@
   (`UserRateLimitThrottle`, `AnonRateLimitThrottle`, and the configurable
   `SmartRateLimitThrottle`) bridge Django REST Framework's throttling interface
   to this library. Install with `pip install django-smart-ratelimit[drf]`. See
-  [Installation](installation.md).
+  [DRF](drf.md).
 - **Observability**: Built-in Prometheus `/metrics`, OpenTelemetry spans and
-  metrics via `instrument_rate_limit()`, and structured JSON logging for
-  ELK/Datadog/Splunk. Install the `prometheus` and `opentelemetry` extras as
-  needed. See [Installation](installation.md).
+  metrics via `instrument_rate_limit()`, and a JSON log formatter
+  (`django_smart_ratelimit.logging.JSONFormatter`) for log pipelines such as
+  ELK, Datadog or Splunk. Install the `prometheus` and `opentelemetry` extras as
+  needed. See [Observability](observability.md).
 - **Type-Safe Enums**: The optional `Algorithm` and `RateLimitKey` enums give you
   autocomplete and a typo-proof contract; they interoperate with plain strings
   everywhere. See the [Decorator API](decorator.md).

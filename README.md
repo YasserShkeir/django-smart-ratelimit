@@ -4,7 +4,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/django-smart-ratelimit.svg)](https://pypi.org/project/django-smart-ratelimit/)
 [![Downloads](https://img.shields.io/pypi/dm/django-smart-ratelimit.svg)](https://pypi.org/project/django-smart-ratelimit/)
 [![Python Versions](https://img.shields.io/pypi/pyversions/django-smart-ratelimit.svg)](https://pypi.org/project/django-smart-ratelimit/)
-[![Django Versions](https://img.shields.io/badge/django-3.2%20%7C%204.x%20%7C%205.x-blue.svg)](https://pypi.org/project/django-smart-ratelimit/)
+[![Django Versions](https://img.shields.io/badge/django-3.2%20%7C%204.2%20%7C%205.x%20%7C%206.x-blue.svg)](https://pypi.org/project/django-smart-ratelimit/)
 [![License](https://img.shields.io/pypi/l/django-smart-ratelimit.svg)](https://github.com/YasserShkeir/django-smart-ratelimit/blob/main/LICENSE)
 
 A high-performance rate limiting library for Django. Protects your APIs from abuse with atomic Redis operations, multiple algorithms, circuit breaking, and full async support -- optimized for distributed systems.
@@ -19,8 +19,8 @@ A high-performance rate limiting library for Django. Protects your APIs from abu
 - **Shadow Mode** -- Evaluate and log decisions without enforcing them for safe, zero-risk rollouts ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/))
 - **Cost-Based (Weighted) Limiting** -- Charge expensive requests more of the budget via a per-request `cost` ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/))
 - **CIDR Allow/Deny Lists** -- IPv4/IPv6 allowlists and denylists from inline CIDRs, files, or URL feeds ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/configuration/))
-- **DRF Throttle Adapter** -- Drop-in `BaseThrottle` classes for Django REST Framework ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/installation/))
-- **Observability** -- Prometheus `/metrics`, OpenTelemetry spans and metrics, and structured JSON logging ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/installation/))
+- **DRF Throttle Adapter** -- Drop-in `BaseThrottle` classes for Django REST Framework ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/drf/))
+- **Observability** -- Prometheus `/metrics`, OpenTelemetry spans and metrics, and a JSON log formatter ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/observability/))
 - **Type-Safe Enums** -- Optional `Algorithm` and `RateLimitKey` enums for autocomplete and typo-proof config
 - **Configurable Proxy Trust** -- `RATELIMIT_TRUSTED_PROXIES` for spoof-resistant client IP extraction behind load balancers (new in v3.1)
 - **Adaptive Rate Limiting** -- Dynamic limits based on CPU, memory, latency, time-of-day, and custom load indicators
@@ -98,10 +98,18 @@ RATELIMIT_REDIS = {'host': 'localhost', 'port': 6379, 'db': 0}
 # Or point at a Redis URL instead of host/port:
 # RATELIMIT_REDIS = {'url': 'redis://localhost:6379/0'}
 
-# Optional: enable structured logging
-RATELIMIT_LOGGING = {
-    'ENABLED': True,
-    'FORMAT': 'json',  # "json" or "text"
+# Optional: write the library's log records as JSON lines
+LOGGING = {
+    'version': 1,
+    'formatters': {
+        'json': {'()': 'django_smart_ratelimit.logging.JSONFormatter'},
+    },
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler', 'formatter': 'json'},
+    },
+    'loggers': {
+        'django_smart_ratelimit': {'handlers': ['console'], 'level': 'INFO'},
+    },
 }
 
 # Optional: enable Prometheus metrics
