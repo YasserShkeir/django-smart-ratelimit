@@ -1,7 +1,40 @@
 # Upgrading
 
-Upgrade notes between major versions of django-smart-ratelimit. To move from
+Upgrade notes between major versions of django-smart-ratelimit, plus minor
+releases that change how requests are counted. To move from
 `django-ratelimit`, see [Migration](migration.md).
+
+## v4.12 → v4.13.0
+
+No code changes are required, but limits count differently, so check any limit
+you tuned by hand against the old behaviour.
+
+### Things to verify
+
+1. **Rejected requests no longer count toward the window** (#99). Before, every
+   rejected request was recorded too, so a client that kept retrying while
+   blocked stayed blocked on a sliding window. Now it is let back in when the
+   window clears. If you set a low limit because retries kept clients out
+   longer, that effect is gone: lower the limit, or move to a longer period.
+2. **Counts and `X-RateLimit-Remaining` cover admitted requests only.**
+   Dashboards or alerts built on stored counts will show lower numbers for
+   clients that get blocked.
+3. **`Retry-After` and `X-RateLimit-Reset` on sliding windows** now give the
+   moment the oldest recorded request leaves the window, so a client that waits
+   that long gets in.
+4. **`is_ratelimited(..., increment=False)`** returns `True` when the count
+   equals the limit (before, it had to exceed it).
+5. **Custom backends** that implement `incr()` but not `hit()` keep the old
+   behaviour and log a warning once. Implement `hit()` to get the new one; see
+   "Writing a backend" in [Backends](backends.md).
+6. **Weighted DRF throttles** (`cost > 1`) admit a request only if its full
+   cost fits under the limit.
+
+Names that 4.13 deprecated still work and emit a `DeprecationWarning` when
+used; they are removed in 5.0. The [changelog](https://github.com/YasserShkeir/django-smart-ratelimit/blob/main/CHANGELOG.md)
+lists them.
+
+---
 
 ## v3.x → v4.0.0
 
