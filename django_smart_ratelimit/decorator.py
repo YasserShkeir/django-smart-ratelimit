@@ -244,12 +244,14 @@ def _window_algorithm_check(view: Callable, algorithm: str) -> Callable[[Any], N
             return
         last_checked = backend_instance
         used = _backend_window_algorithm(backend_instance)
-        if used is not None and used != algorithm:
+        if used in _WINDOW_ALGORITHMS and used != algorithm:
             logger.warning(
                 "%s asks for algorithm=%s, but %s counts every view with %s; "
-                "a per-view window algorithm is honoured from 5.0. "
-                "Set the backend's algorithm (RATELIMIT_ALGORITHM, or its "
-                "algorithm option) instead.",
+                "a per-view window algorithm is honoured from 5.0. Set the "
+                "backend's own algorithm instead: RATELIMIT_ALGORITHM for "
+                "memory and Redis, the 'algorithm' option in "
+                "RATELIMIT_BACKEND_CONFIG for the database backend, or in "
+                "RATELIMIT_MONGODB for MongoDB.",
                 getattr(view, "__qualname__", view),
                 algorithm,
                 type(backend_instance).__name__,
@@ -1576,10 +1578,16 @@ def aratelimit(
             backend_instance = get_async_backend(backend)
 
             # A key or rate that cannot be resolved raises; it used to serve
-            # the request with no limit.
+            # the request with no limit. An empty key is still accepted here
+            # (every such request shares one counter), as before 4.13.1.
             def _resolve() -> ResolvedLimit:
                 return resolve_effective_rate(
-                    key=key, rate=rate_str, request=request, args=args, kwargs=kwargs
+                    key=key,
+                    rate=rate_str,
+                    request=request,
+                    args=args,
+                    kwargs=kwargs,
+                    validate_key=False,
                 )
 
             if resolve_in_thread:

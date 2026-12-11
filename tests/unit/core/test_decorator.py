@@ -6,6 +6,7 @@ decorator edge cases. Behaviour against live backends is in
 tests/e2e/test_decorator_e2e.py.
 """
 
+import logging
 import uuid
 from unittest.mock import Mock, patch
 
@@ -725,5 +726,37 @@ class PerViewWindowAlgorithmTests(SimpleTestCase):
         def view(request):
             return HttpResponse("ok")
 
-        with self.assertNoLogs("django_smart_ratelimit.decorator", "WARNING"):
+        # assertNoLogs is 3.10+, so collect the records by hand.
+        records = []
+        handler = logging.Handler(level=logging.WARNING)
+        handler.emit = records.append  # type: ignore[assignment]
+        decorator_logger = logging.getLogger("django_smart_ratelimit.decorator")
+        decorator_logger.addHandler(handler)
+        try:
             view(self.factory.get("/"))
+        finally:
+            decorator_logger.removeHandler(handler)
+        self.assertEqual(records, [])
+
+    def test_no_warning_when_the_backend_setting_is_a_bucket(self):
+        """RATELIMIT_ALGORITHM="token_bucket" is not a window to disagree with."""
+        backend = get_backend("memory")
+        backend._algorithm = "token_bucket"
+
+        @rate_limit(key="per-view-algo", rate="10/m", algorithm="fixed_window")
+        def view(request):
+            return HttpResponse("ok")
+
+        records = []
+        handler = logging.Handler(level=logging.WARNING)
+        handler.emit = records.append  # type: ignore[assignment]
+        decorator_logger = logging.getLogger("django_smart_ratelimit.decorator")
+        decorator_logger.addHandler(handler)
+        try:
+            view(self.factory.get("/"))
+        finally:
+            decorator_logger.removeHandler(handler)
+            backend._algorithm = "sliding_window"
+        self.assertEqual(
+            [r.getMessage() for r in records if "per-view" in r.getMessage()], []
+        )

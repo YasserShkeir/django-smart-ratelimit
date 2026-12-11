@@ -28,7 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sliding_window` / `fixed_window` per view were already ignored there: the
   backend counts every view with its own window algorithm. A view that asks
   for a different one now logs a warning once; a per-view window algorithm
-  comes in 5.0.
+  comes in 5.0. On MongoDB, if your views asked for `fixed_window` and relied
+  on that write, set `RATELIMIT_MONGODB = {..., "algorithm": "fixed_window"}`
+  to keep it; otherwise they are counted in sliding windows from this release
+  (their current counts start again once).
 - **DRF throttles let every request through for rates DRF accepts, such as
   `"100/days"` or `"10/minutes"`.** DRF reads only the first letter of the
   period; the throttles rejected those strings, took the rate as missing and
@@ -59,9 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user loads from the database, and `@aratelimit` then served the request with
   no limit. Any client could skip the limit by sending a session cookie, even
   an invalid one. The key now resolves in a worker thread when it may query
-  the database, and a key or rate that cannot be resolved raises instead of
-  serving the request unlimited (an empty key raises `KeyGenerationError`, as
-  with `@rate_limit`). On async views, `@concurrency_limit` and `@quota` had
+  the database, and a key function that raises, or a rate that cannot be
+  parsed, now raises instead of serving the request unlimited, as with
+  `@rate_limit` (to exempt some requests, use `@rate_limit` with `skip_if`,
+  which works on async views too). On async views, `@concurrency_limit` and `@quota` had
   the same problem and returned a 500 for such requests; their keys (and a
   quota's `cost` callable) now resolve in the worker thread they already used.
 - **The multi backend stopped limiting during an outage when

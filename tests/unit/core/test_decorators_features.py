@@ -143,6 +143,22 @@ async def test_aratelimit_raises_when_key_or_rate_cannot_be_resolved():
 
 
 @override_settings(
+    RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend"
+)
+async def test_aratelimit_empty_key_still_shares_one_counter():
+    """An empty key is limited on one shared counter, as before 4.13.1."""
+
+    @aratelimit(key=lambda request, *args, **kwargs: "", rate="2/m")
+    async def view(request):
+        return HttpResponse("OK")
+
+    statuses = [
+        (await view(AsyncRequestFactory().get("/"))).status_code for _ in range(3)
+    ]
+    assert statuses == [200, 200, 429]
+
+
+@override_settings(
     RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend",
     RATELIMIT_ENABLE=False,
 )
