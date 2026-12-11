@@ -1505,12 +1505,18 @@ def aratelimit(
     """
 
     def decorator(func: Callable) -> Callable:
+        from .config import get_settings
+
         # A user key (the lazy request.user) or a callable may query the ORM,
         # which Django forbids on the event loop: those resolve in a thread.
         resolve_in_thread = _resolution_needs_thread(key, rate)
 
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            current = get_settings()
+            if not current.enabled:
+                return await func(*args, **kwargs)
+
             request = _get_request_from_args(*args, **kwargs)
             if not request:
                 return await func(*args, **kwargs)
@@ -1521,13 +1527,7 @@ def aratelimit(
                 if request.method not in methods:
                     return await func(*args, **kwargs)
 
-            # Resolve rate
-            rate_str = rate
-            if rate_str is None:
-                from .config import get_settings
-
-                rate_str = get_settings().default_limit
-
+            rate_str = rate if rate is not None else current.default_limit
             backend_instance = get_async_backend(backend)
 
             # A key or rate that cannot be resolved raises; it used to serve

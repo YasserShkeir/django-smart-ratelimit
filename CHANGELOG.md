@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The database and Memcached backends' `fail_open=False` was read as "use
   `RATELIMIT_FAIL_OPEN`", so it could not turn fail-open off for one backend.
   It now overrides the setting, as on the other backends.
+- `@aratelimit` ignored `RATELIMIT_ENABLE`, so turning rate limiting off left
+  its views limited. It now honours the setting, like `@rate_limit`.
+- The async Redis backend (used by `@aratelimit` when `RATELIMIT_BACKEND` is
+  `redis`) ignored `RATELIMIT_FAIL_OPEN` and always failed closed: while Redis
+  was down, every `@aratelimit` request got a 429 even with fail-open on. It
+  now follows the setting, like the sync Redis backend.
 
 ### Security
 

@@ -140,3 +140,43 @@ async def test_aratelimit_raises_when_key_or_rate_cannot_be_resolved():
         await keyed(AsyncRequestFactory().get("/"))
     with pytest.raises(ImproperlyConfigured):
         await bad_rate(AsyncRequestFactory().get("/"))
+
+
+@override_settings(
+    RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend",
+    RATELIMIT_ENABLE=False,
+)
+async def test_aratelimit_honours_ratelimit_enable():
+    """RATELIMIT_ENABLE=False turns aratelimit off, as it does @rate_limit."""
+
+    @aratelimit(key="ip", rate="1/m")
+    async def my_view(request):
+        return HttpResponse("OK")
+
+    codes = [
+        (await my_view(AsyncRequestFactory().get("/"))).status_code for _ in range(3)
+    ]
+    assert codes == [200, 200, 200]
+
+
+@override_settings(
+    RATELIMIT_BACKEND="redis",
+    RATELIMIT_REDIS={"host": "127.0.0.1", "port": 1, "socket_connect_timeout": 1},
+    RATELIMIT_FAIL_OPEN=True,
+)
+async def test_aratelimit_fails_open_on_redis_outage_when_configured():
+    """With RATELIMIT_FAIL_OPEN, a Redis outage lets aratelimit's requests through.
+
+    The async Redis backend ignored the setting and always failed closed, so
+    every request got a 429 while Redis was down.
+    """
+    pytest.importorskip("redis")
+
+    @aratelimit(key="ip", rate="1/m")
+    async def my_view(request):
+        return HttpResponse("OK")
+
+    codes = [
+        (await my_view(AsyncRequestFactory().get("/"))).status_code for _ in range(2)
+    ]
+    assert codes == [200, 200]
