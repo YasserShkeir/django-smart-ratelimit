@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 import weakref
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .._deprecation import deprecated, suppressed
 from ..exceptions import BackendError
@@ -386,6 +386,9 @@ class MultiBackend(BaseBackend):
         start_time = time.time()
         last_exception = None
         attempted_backends = []
+        # Children that do not implement the call (e.g. Memcached has no token
+        # bucket): skipped, not counted as failures or marked unhealthy.
+        unsupported: Set[int] = set()
 
         ordered_backends = self._get_ordered_backends()
         for name, backend in ordered_backends:
@@ -417,6 +420,9 @@ class MultiBackend(BaseBackend):
                 )
 
                 return result
+            except NotImplementedError:
+                unsupported.add(id(backend))
+                continue
             except Exception as e:
                 log_backend_operation(
                     "multi_backend_execute_error",
@@ -436,8 +442,13 @@ class MultiBackend(BaseBackend):
             # transient error used to make every call fail until the next health
             # check; try them anyway, in order.
             for name, backend in ordered_backends:
+                if id(backend) in unsupported:
+                    continue
                 try:
                     result = getattr(backend, method_name)(*args, **kwargs)
+                except NotImplementedError:
+                    unsupported.add(id(backend))
+                    continue
                 except Exception as e:
                     attempted_backends.append(name)
                     last_exception = e
@@ -492,6 +503,10 @@ class MultiBackend(BaseBackend):
                 return None
 
             raise last_exception
+        if unsupported:
+            # No child supports the call: say so, as a single backend would,
+            # so the caller can use its generic path.
+            raise NotImplementedError(f"No backend supports {method_name}")
         # Only reachable with no backends configured; BackendError, unlike the
         # RuntimeError it replaces, goes through the usual error handling.
         raise BackendError(error_msg)
@@ -518,6 +533,34 @@ class MultiBackend(BaseBackend):
             return super().hit(key, period, limit, cost)
         result: HitResult = self._execute_with_fallback("hit", key, period, limit, cost)
         return result
+
+    def token_bucket_check(
+        self,
+        key: str,
+        bucket_size: int,
+        refill_rate: float,
+        initial_tokens: int,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Token bucket check on the first child that can, with fallback."""
+        result: Tuple[bool, Dict[str, Any]] = self._execute_with_fallback(
+            "token_bucket_check",
+            key,
+            bucket_size,
+            refill_rate,
+            initial_tokens,
+            tokens_requested,
+        )
+        return result
+
+    def token_bucket_info(
+        self, key: str, bucket_size: int, refill_rate: float
+    ) -> Dict[str, Any]:
+        """Token bucket state from the first child that can, with fallback."""
+        info: Dict[str, Any] = self._execute_with_fallback(
+            "token_bucket_info", key, bucket_size, refill_rate
+        )
+        return info
 
     def get_count(self, key: str, period: int = 60) -> int:
         """

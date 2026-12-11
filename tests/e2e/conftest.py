@@ -238,10 +238,8 @@ _P_MONGO = pytest.param(
 _SYNC_BACKENDS = [_P_MEMORY, _P_REDIS, _P_MONGO]
 # All backends including the async-only redis backend, for async-path tests.
 _ASYNC_BACKENDS = [_P_MEMORY, _P_REDIS, _P_ASYNC_REDIS, _P_MONGO]
-# Backends with a NATIVE token/leaky-bucket implementation. MongoDB has none
-# (it raises NotImplementedError and the decorator falls back to window
-# counting), so bucket-semantics assertions must not run against it.
-_NATIVE_BUCKET_BACKENDS = [_P_MEMORY, _P_REDIS]
+# Backends with a NATIVE, atomic token-bucket implementation.
+_NATIVE_BUCKET_BACKENDS = [_P_MEMORY, _P_REDIS, _P_MONGO]
 
 
 @contextmanager

@@ -42,6 +42,7 @@ from .conftest import (
     REDIS_CFG,
     exhaust,
     make_request,
+    skip_without_mongo,
     skip_without_redis,
     use_backend,
 )
@@ -363,6 +364,31 @@ def test_token_bucket_never_refill_quota_redis_only():
         assert exhaust(view, 2, ip=ip) == [429, 429]
 
 
+@skip_without_mongo
+def test_token_bucket_on_mongodb_is_atomic_under_concurrency():
+    """The MongoDB token bucket is one atomic update per request.
+
+    It had none: ``algorithm="token_bucket"`` fell back to window counting
+    (bucket_size=5 at 1/m let one request through, not five).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    view = _ok_view(
+        key="ip",
+        rate="1/m",
+        algorithm=Algorithm.TOKEN_BUCKET,
+        algorithm_config={"bucket_size": 5, "refill_rate": 0},
+    )
+    with use_backend("mongodb"):
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            codes = list(
+                pool.map(lambda _: exhaust(view, 1, ip="192.0.2.90")[0], range(20))
+            )
+        assert sorted(codes) == [200] * 5 + [429] * 15
+        get_backend().reset("ip:192.0.2.90")
+        assert exhaust(view, 1, ip="192.0.2.90") == [200]
+
+
 def test_token_bucket_isolated_per_api_key(native_bucket_backend):
     """Token bucket keyed per API key: one tenant's burst doesn't starve another.
 
@@ -548,16 +574,12 @@ def test_token_bucket_isolated_per_key_database():
 
 
 @skip_without_redis
-def test_multibackend_token_bucket_falls_back_to_window():
-    """A MultiBackend has no native bucket op, so token_bucket degrades to window.
+def test_multibackend_token_bucket_uses_the_child_bucket():
+    """A MultiBackend runs token_bucket on its first healthy child.
 
-    ``MultiBackend`` delegates ``incr()`` / ``get_count()`` to its child backends
-    but does not implement ``token_bucket_check``, so the decorator catches the
-    ``NotImplementedError`` and falls back to plain window counting (the same
-    graceful degradation MongoDB uses). This test PINS that documented behavior:
-    with ``rate=2/m`` the ``bucket_size=5`` config is ignored and exactly 2
-    requests pass per window — NOT a 5-token burst. If ``MultiBackend`` ever
-    gains native bucket routing, update this test to assert burst semantics.
+    It had no ``token_bucket_check``, so the decorator fell back to window
+    counting (``rate=2/m`` let 2 requests through and ignored
+    ``bucket_size=5``) and logged an error on every request.
     """
     redis_module = pytest.importorskip("redis")
     client = redis_module.Redis(**REDIS_CFG)
@@ -583,8 +605,8 @@ def test_multibackend_token_bucket_falls_back_to_window():
             algorithm=Algorithm.TOKEN_BUCKET,
             algorithm_config={"bucket_size": 5, "refill_rate": 0},
         )
-        # Native bucket_size=5 would allow a 5-burst; window fallback allows 2.
-        assert exhaust(view, 5, ip="192.0.2.61") == [200, 200, 429, 429, 429]
+        # bucket_size=5 allows a 5-burst; the window fallback allowed 2.
+        assert exhaust(view, 6, ip="192.0.2.61") == [200] * 5 + [429]
     finally:
         clear_backend_cache()
         client.flushdb()

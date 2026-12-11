@@ -65,6 +65,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed (there is a "Show" button now), the help text had a contrast of
   3.54:1, and the page had no `main` landmark. An automated WCAG 2.2 A/AA
   audit now finds no violations.
+- **`algorithm="token_bucket"` fell back to window counting on the multi and
+  MongoDB backends**, logging an error on every request: `bucket_size` was
+  ignored (a 1/m view with `bucket_size=5` let one request through, not five).
+  The multi backend now runs the bucket on its first healthy child that has
+  one, skipping a child without one (such as Memcached) without marking it
+  unhealthy. The MongoDB backend has an atomic token bucket (one update per
+  request; needs MongoDB 4.2 or later). `TokenBucketAlgorithm` also uses its
+  generic path for a backend that implements `get`/`set` but not
+  `token_bucket_check`; `BaseBackend`'s stub made that path unreachable.
 
 ### Added
 

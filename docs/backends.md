@@ -108,6 +108,9 @@ Uses MongoDB Time-To-Live (TTL) collections.
 - Pros: distributed, automatic cleanup via TTL.
 - Cons: slower than Redis. Requires `pymongo` (`pip install django-smart-ratelimit[mongodb]`).
 
+`token_bucket` runs as one atomic update per request and needs MongoDB 4.2 or
+later.
+
 Connection options are read from `RATELIMIT_MONGODB`:
 
 ```python
@@ -214,6 +217,7 @@ RATELIMIT_MULTI_BACKEND_STRATEGY = "first_healthy"  # default
 
 A child that fails hands the request to the next one. `RATELIMIT_FAIL_OPEN`
 applies only once every child has failed.
+`token_bucket` runs on the first child that supports it.
 
 ## Backend Names as Enums
 

@@ -80,6 +80,31 @@ class TokenBucketEdgeCaseTest(TestCase):
         self.assertFalse(is_allowed)
         self.assertEqual(metadata["refill_rate"], 0)
 
+    def test_backend_without_its_own_check_uses_the_generic_path(self):
+        """A backend with get/set but no native check uses the generic path.
+
+        BaseBackend declares token_bucket_check (raising NotImplementedError)
+        for every backend, so ``hasattr`` was always true and that path was
+        never reached.
+        """
+        from tests.utils import MockBackend
+
+        class StorageOnlyBackend(MockBackend):
+            def get(self, key):
+                return self.storage.get(key)
+
+            def set(self, key, value, expiration=None):
+                self.storage[key] = value
+                return True
+
+        algorithm = TokenBucketAlgorithm({"bucket_size": 2, "refill_rate": 0})
+        backend = StorageOnlyBackend()
+        allowed = [algorithm.is_allowed(backend, "generic", 2, 60)[0] for _ in range(3)]
+        self.assertEqual(allowed, [True, True, False])
+        self.assertEqual(
+            algorithm.get_info(backend, "generic", 2, 60)["tokens_remaining"], 0
+        )
+
 
 class TokenBucketAlgorithmSimpleExtendedTests(TestCase):
     """Simplified extended tests for TokenBucketAlgorithm implementation."""

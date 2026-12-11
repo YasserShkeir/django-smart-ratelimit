@@ -558,3 +558,64 @@ def test_fail_open_applies_once_every_child_failed():
         assert backend.hit("multi:all-down", 60, 1).allowed is True
     finally:
         backend.shutdown()
+
+
+def test_token_bucket_runs_on_the_children():
+    """algorithm="token_bucket" on the multi backend uses a child's bucket.
+
+    The multi backend had no token_bucket_check, so the decorator fell back to
+    window counting (a 1/m view with bucket_size=5 let one request through)
+    and logged an error on every request.
+    """
+    backend = MultiBackend(**_TWO_MEMORY)
+    try:
+        checks = [
+            backend.token_bucket_check("multi:tb", 5, 0, 5, 1)[0] for _ in range(6)
+        ]
+        assert checks == [True] * 5 + [False]
+        assert backend.token_bucket_info("multi:tb", 5, 0)["tokens_remaining"] == 0
+    finally:
+        backend.shutdown()
+
+
+def test_token_bucket_skips_a_child_without_one():
+    """A child that has no token bucket is skipped, not marked unhealthy."""
+    from django_smart_ratelimit.backends.factory import BackendFactory
+    from django_smart_ratelimit.backends.memory import MemoryBackend
+
+    no_bucket = MockBackend()
+    with patch.object(BackendFactory, "create_backend") as create:
+        create.side_effect = [no_bucket, MemoryBackend()]
+        backend = MultiBackend(
+            backends=[
+                {"name": "no-bucket", "backend": "mock.Backend"},
+                {"name": "memory", "backend": "mock.Backend"},
+            ],
+            health_check_interval=3600,
+        )
+    try:
+        assert backend.token_bucket_check("multi:tb2", 2, 0, 2, 1)[0] is True
+        assert backend._backend_health[id(no_bucket)] is True
+    finally:
+        backend.shutdown()
+
+
+def test_token_bucket_unsupported_by_every_child_says_so():
+    """With no child able to do it, NotImplementedError reaches the caller.
+
+    The algorithm then uses its generic path; the call does not fail open.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [MockBackend()]
+            backend = MultiBackend(
+                backends=[{"name": "no-bucket", "backend": "mock.Backend"}],
+                health_check_interval=3600,
+            )
+    try:
+        with pytest.raises(NotImplementedError):
+            backend.token_bucket_check("multi:tb3", 2, 0, 2, 1)
+    finally:
+        backend.shutdown()

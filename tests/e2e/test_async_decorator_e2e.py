@@ -33,12 +33,15 @@ from django.urls import path
 from django_smart_ratelimit import aratelimit, rate_limit
 
 from .conftest import (
+    _MONGO_CFG,
     MEMORY,
+    MONGODB,
     REDIS,
     REDIS_CFG,
     REDIS_UP,
     AuthedUser,
     make_request,
+    skip_without_mongo,
     skip_without_redis,
     use_backend,
 )
@@ -61,10 +64,10 @@ async def aexhaust(view, n, ip="198.51.100.7", **kwargs):
 
 
 # Token-bucket scenarios need a backend that implements an atomic, native
-# ``token_bucket_check`` (memory + redis do). The async ``@rate_limit`` path
-# runs that sync check off the event loop via ``sync_to_async`` so async views
-# get real bucket semantics rather than window counting. async_redis / mongodb
-# have no native bucket support, so they are intentionally excluded here.
+# ``token_bucket_check`` (memory, redis and mongodb do). The async
+# ``@rate_limit`` path runs that sync check off the event loop via
+# ``sync_to_async`` so async views get real bucket semantics rather than window
+# counting. async_redis has no native bucket support, so it is excluded here.
 _NATIVE_BUCKET_BACKENDS = [
     pytest.param("memory", MEMORY, {}, id="memory"),
     pytest.param(
@@ -73,6 +76,9 @@ _NATIVE_BUCKET_BACKENDS = [
         {"RATELIMIT_REDIS": dict(REDIS_CFG)},
         id="redis",
         marks=skip_without_redis,
+    ),
+    pytest.param(
+        "mongodb", MONGODB, _MONGO_CFG, id="mongodb", marks=skip_without_mongo
     ),
 ]
 

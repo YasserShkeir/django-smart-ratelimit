@@ -6,6 +6,7 @@ rate limiting with automatic cleanup of expired entries.
 """
 
 import logging
+import math
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,7 +18,12 @@ from django.core.exceptions import ImproperlyConfigured
 from ..exceptions import BackendError  # noqa: F401
 from ..messages import ERROR_BACKEND_UNAVAILABLE  # noqa: F401
 from .base import BaseBackend, HitResult
-from .utils import get_current_datetime, get_current_timestamp, get_window_times
+from .utils import (
+    format_token_bucket_metadata,
+    get_current_datetime,
+    get_current_timestamp,
+    get_window_times,
+)
 
 try:
     import pymongo
@@ -468,6 +474,92 @@ class MongoDBBackend(BaseBackend):
             return HitResult(True, 0, limit)
         return HitResult(allowed, count, max(0, limit - count))
 
+    def token_bucket_check(
+        self,
+        key: str,
+        bucket_size: int,
+        refill_rate: float,
+        initial_tokens: int,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Atomic token bucket check: one update-with-pipeline per request.
+
+        The bucket is a document in the counter collection, whose TTL index
+        drops an idle one. Needs MongoDB 4.2 or later.
+        """
+        if bucket_size <= 0:
+            return False, format_token_bucket_metadata(
+                0, bucket_size, refill_rate, float("inf"), tokens_requested
+            )
+        now = get_current_timestamp()
+        idle_ttl = (
+            math.ceil(bucket_size / refill_rate) + 60 if refill_rate > 0 else 3600
+        )
+        elapsed = {
+            "$max": [0, {"$subtract": [now, {"$ifNull": ["$last_refill", now]}]}]
+        }
+        refilled = {
+            "$min": [
+                bucket_size,
+                {
+                    "$add": [
+                        {"$ifNull": ["$tokens", initial_tokens]},
+                        {"$multiply": [elapsed, refill_rate]},
+                    ]
+                },
+            ]
+        }
+        update = [
+            {"$set": {"_refilled": refilled}},
+            {"$set": {"allowed": {"$gte": ["$_refilled", tokens_requested]}}},
+            {
+                "$set": {
+                    "tokens": {
+                        "$cond": [
+                            "$allowed",
+                            {"$subtract": ["$_refilled", tokens_requested]},
+                            "$_refilled",
+                        ]
+                    },
+                    "last_refill": now,
+                    "expires_at": get_current_datetime() + timedelta(seconds=idle_ttl),
+                }
+            },
+            {"$unset": "_refilled"},
+        ]
+        try:
+            if not self._ensure_connected():
+                raise ImproperlyConfigured("MongoDB backend not properly initialized")
+            for attempt in range(2):
+                try:
+                    doc = self._counter_collection.find_one_and_update(
+                        {"key": f"{key}:token_bucket"},
+                        update,
+                        upsert=True,
+                        return_document=pymongo.ReturnDocument.AFTER,
+                    )
+                    break
+                except DuplicateKeyError:
+                    # A concurrent first request created the bucket; use it.
+                    if attempt:
+                        raise
+        except Exception as e:
+            logger.error(f"Error in token bucket check for key {key}: {e}")
+            # Raises BackendError unless the backend fails open.
+            return self._handle_backend_error("token_bucket_check", key, e)
+
+        allowed = bool(doc["allowed"])
+        tokens = doc["tokens"]
+        if refill_rate <= 0:
+            time_to_refill = 0.0 if allowed else float("inf")
+        elif allowed:
+            time_to_refill = (bucket_size - tokens) / refill_rate
+        else:
+            time_to_refill = (tokens_requested - tokens) / refill_rate
+        return allowed, format_token_bucket_metadata(
+            tokens, bucket_size, refill_rate, time_to_refill, tokens_requested
+        )
+
     def get_count(self, key: str, period: int = 60) -> int:
         """
         Get the current count for the given key.
@@ -571,8 +663,10 @@ class MongoDBBackend(BaseBackend):
             # Remove all entries for this key
             self._collection.delete_many({"key": key})
 
-            # Remove counters for this key
-            self._counter_collection.delete_many({"key": key})
+            # Remove counters (and the token bucket) for this key
+            self._counter_collection.delete_many(
+                {"key": {"$in": [key, f"{key}:token_bucket"]}}
+            )
 
             logger.debug(f"Reset rate limit for key: {key}")
         except Exception as e:

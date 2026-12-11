@@ -143,16 +143,19 @@ class TokenBucketAlgorithm(RateLimitAlgorithm):
                 "warning": "No tokens requested",
             }
 
-        # Use backend-specific implementation if available
+        # Use backend-specific implementation if available. BaseBackend
+        # declares it for every backend, raising NotImplementedError where a
+        # backend has none; the generic check covers those.
         if hasattr(backend, "token_bucket_check"):
-            return backend.token_bucket_check(
-                key, bucket_size, refill_rate, initial_tokens, tokens_requested
-            )
-        else:
-            # Fallback to generic implementation
-            return self._generic_token_bucket_check(
-                backend, key, bucket_size, refill_rate, initial_tokens, tokens_requested
-            )
+            try:
+                return backend.token_bucket_check(
+                    key, bucket_size, refill_rate, initial_tokens, tokens_requested
+                )
+            except NotImplementedError:
+                pass
+        return self._generic_token_bucket_check(
+            backend, key, bucket_size, refill_rate, initial_tokens, tokens_requested
+        )
 
     def get_info(
         self, _backend: Any, _key: str, _limit: int, _period: int, **_kwargs: Any
@@ -184,11 +187,11 @@ class TokenBucketAlgorithm(RateLimitAlgorithm):
         )
 
         if hasattr(backend, "token_bucket_info"):
-            return backend.token_bucket_info(key, bucket_size, refill_rate)
-        else:
-            return self._generic_token_bucket_info(
-                backend, key, bucket_size, refill_rate
-            )
+            try:
+                return backend.token_bucket_info(key, bucket_size, refill_rate)
+            except NotImplementedError:
+                pass
+        return self._generic_token_bucket_info(backend, key, bucket_size, refill_rate)
 
     def _generic_token_bucket_check(
         self,
