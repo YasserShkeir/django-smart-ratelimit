@@ -212,6 +212,53 @@ def _sliding_window_exit(
     return None
 
 
+def _backend_window_algorithm(backend_instance: Any) -> Optional[str]:
+    """The window algorithm ``backend_instance`` counts with, if it says.
+
+    Backends are inconsistent about the attribute name: memory and database use
+    ``_algorithm``, redis uses ``algorithm``, mongodb keeps it in
+    ``config['algorithm']``.
+    """
+    return (
+        getattr(backend_instance, "_algorithm", None)
+        or getattr(backend_instance, "algorithm", None)
+        or (getattr(backend_instance, "config", None) or {}).get("algorithm")
+    )
+
+
+_WINDOW_ALGORITHMS = ("sliding_window", "fixed_window")
+
+
+def _window_algorithm_check(view: Callable, algorithm: str) -> Callable[[Any], None]:
+    """Return a check that warns, once per backend, about an unused algorithm.
+
+    A backend counts every view with its own window algorithm, so ``view``'s
+    ``algorithm`` applies from 5.0 only. (Writing it onto the shared backend,
+    as before, switched every view's algorithm on MongoDB.)
+    """
+    last_checked: Optional[Any] = None
+
+    def check(backend_instance: Any) -> None:
+        nonlocal last_checked
+        if backend_instance is last_checked:
+            return
+        last_checked = backend_instance
+        used = _backend_window_algorithm(backend_instance)
+        if used is not None and used != algorithm:
+            logger.warning(
+                "%s asks for algorithm=%s, but %s counts every view with %s; "
+                "a per-view window algorithm is honoured from 5.0. "
+                "Set the backend's algorithm (RATELIMIT_ALGORITHM, or its "
+                "algorithm option) instead.",
+                getattr(view, "__qualname__", view),
+                algorithm,
+                type(backend_instance).__name__,
+                used,
+            )
+
+    return check
+
+
 def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
     """Get reset time from backend with fallback."""
     # Get alignment setting
@@ -227,14 +274,7 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
         if hasattr(backend_instance, "get_stable_reset_time"):
             return backend_instance.get_stable_reset_time(limit_key, period)
 
-        # Resolve the backend's algorithm robustly: backends are inconsistent
-        # about the attribute name (memory/database use ``_algorithm``, redis
-        # uses ``algorithm``, mongodb keeps it in ``config['algorithm']``).
-        backend_algo = (
-            getattr(backend_instance, "_algorithm", None)
-            or getattr(backend_instance, "algorithm", None)
-            or (getattr(backend_instance, "config", None) or {}).get("algorithm")
-        )
+        backend_algo = _backend_window_algorithm(backend_instance)
 
         # Sliding window: capacity frees up when the oldest recorded request
         # leaves the window. The next clock boundary used here before could
@@ -547,6 +587,11 @@ def rate_limit(
 
         _allow_list = parse_ip_list(allow_list) if allow_list is not None else None
         _deny_list = parse_ip_list(deny_list) if deny_list is not None else None
+        check_window_algorithm = (
+            _window_algorithm_check(func, algorithm)
+            if algorithm in _WINDOW_ALGORITHMS
+            else None
+        )
 
         if iscoroutinefunction(func):
 
@@ -615,8 +660,8 @@ def rate_limit(
                     _backend = _settings.backend_class
 
                 backend_instance = get_backend(_backend)
-                if algorithm and hasattr(backend_instance, "config"):
-                    backend_instance.config["algorithm"] = algorithm
+                if check_window_algorithm is not None:
+                    check_window_algorithm(backend_instance)
 
                 # Resolve key + rate + cost + adaptive in one place (v3 pipeline),
                 # then per-user tiers/overrides (no-op unless
@@ -858,8 +903,8 @@ def rate_limit(
                     _backend = _settings.backend_class
 
                 backend_instance = get_backend(_backend)
-                if algorithm and hasattr(backend_instance, "config"):
-                    backend_instance.config["algorithm"] = algorithm
+                if check_window_algorithm is not None:
+                    check_window_algorithm(backend_instance)
 
                 # Resolve key, rate, cost, adaptive via the v3 pipeline.
                 _eff_rate = _rate(_request) if callable(_rate) else _rate

@@ -554,6 +554,35 @@ def test_mongodb_fixed_window_enforces_with_any_alignment(align):
 
 
 # ---------------------------------------------------------------------------
+# MongoDB: one view's algorithm= does not switch every other view
+# ---------------------------------------------------------------------------
+
+
+@skip_without_mongo
+def test_mongodb_view_algorithm_does_not_leak_to_other_views():
+    """A view's ``algorithm=`` used to be written into the shared backend.
+
+    MongoDB reads its algorithm from that config on every call, so requests to
+    a ``fixed_window`` view and a ``token_bucket`` view flipped a 3/m view
+    between two collections, and it let 6 requests through.
+    """
+    login = rate_limit(key="mongo-login", rate="3/m")(_ok_view)
+    export = rate_limit(key="mongo-export", rate="100/h", algorithm="fixed_window")(
+        _ok_view
+    )
+    search = rate_limit(key="mongo-search", rate="100/h", algorithm="token_bucket")(
+        _ok_view
+    )
+    with use_backend("mongodb"):
+        codes = []
+        for i in range(8):
+            exhaust(export if i % 2 == 0 else search, 1)
+            codes.extend(exhaust(login, 1))
+        assert codes == [200, 200, 200, 429, 429, 429, 429, 429]
+        assert get_backend().config["algorithm"] == "sliding_window"
+
+
+# ---------------------------------------------------------------------------
 # Async Redis backend: same settings and keyspace as the sync backend
 # ---------------------------------------------------------------------------
 

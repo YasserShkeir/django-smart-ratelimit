@@ -202,8 +202,7 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
     def test_decorator_token_bucket_with_config(self, mock_get_backend):
         """Test decorator with token bucket algorithm and custom config."""
         mock_backend = Mock()
-        mock_backend.incr.return_value = 1
-        mock_backend.increment.return_value = (1, 9)
+        mock_backend.token_bucket_check.return_value = (True, {"tokens_remaining": 19})
         mock_backend.config = {}
         mock_get_backend.return_value = mock_backend
 
@@ -222,7 +221,9 @@ class RateLimitDecoratorCoreTests(BaseBackendTestCase):
         response = test_view(request)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(mock_backend.config["algorithm"], "token_bucket")
+        mock_backend.token_bucket_check.assert_called_once_with("test", 20, 2.0, 20, 1)
+        # The view's algorithm is not written onto the shared backend.
+        self.assertEqual(mock_backend.config, {})
 
     # =========================================================================
     # COMPREHENSIVE COMBINATION TESTS
@@ -682,4 +683,47 @@ class KeyValidationTests(SimpleTestCase):
             return HttpResponse("ok")
 
         with self.assertRaises(KeyGenerationError):
+            view(self.factory.get("/"))
+
+
+@override_settings(**_MEMORY_BACKEND_SETTINGS)
+class PerViewWindowAlgorithmTests(SimpleTestCase):
+    """A per-view window algorithm is not written onto the shared backend."""
+
+    def setUp(self):
+        _fresh_backend()
+        self.factory = RequestFactory()
+
+    def tearDown(self):
+        _fresh_backend()
+
+    def test_shared_backend_is_not_changed_and_a_warning_is_logged_once(self):
+        """The decorator wrote ``algorithm`` into the cached backend's config.
+
+        MongoDB reads its algorithm from that config on every call, so one
+        view's ``algorithm=`` switched every view (and the middleware) in the
+        process, splitting their counts across two collections.
+        """
+        backend = get_backend("memory")
+        backend.config = {"algorithm": "sliding_window"}  # MongoDB's shape
+
+        @rate_limit(key="per-view-algo", rate="10/m", algorithm="fixed_window")
+        def view(request):
+            return HttpResponse("ok")
+
+        with self.assertLogs("django_smart_ratelimit.decorator", "WARNING") as logs:
+            for _ in range(3):
+                view(self.factory.get("/"))
+        self.assertEqual(backend.config, {"algorithm": "sliding_window"})
+        self.assertEqual(backend._algorithm, "sliding_window")
+        warnings = [m for m in logs.output if "per-view window algorithm" in m]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("algorithm=fixed_window", warnings[0])
+
+    def test_no_warning_when_the_backend_uses_the_same_algorithm(self):
+        @rate_limit(key="per-view-algo", rate="10/m", algorithm="sliding_window")
+        def view(request):
+            return HttpResponse("ok")
+
+        with self.assertNoLogs("django_smart_ratelimit.decorator", "WARNING"):
             view(self.factory.get("/"))

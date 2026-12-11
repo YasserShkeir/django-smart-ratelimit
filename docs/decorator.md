@@ -95,6 +95,11 @@ Limitations to be aware of:
   support. The **database** and **Redis** backends provide this. On other backends the
   decorator logs a warning and falls back to standard window limiting, so do not
   assume identical leaky-bucket behavior on every backend.
+- `sliding_window` and `fixed_window` are counted by the backend, which uses
+  one window algorithm for every view (`RATELIMIT_ALGORITHM`, or the backend's
+  `algorithm` option). A view that asks for the other one is counted with the
+  backend's, and a warning is logged once; a per-view window algorithm comes
+  in 5.0.
 
 ### Examples
 

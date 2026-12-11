@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `redis`) ignored `RATELIMIT_FAIL_OPEN` and always failed closed: while Redis
   was down, every `@aratelimit` request got a 429 even with fail-open on. It
   now follows the setting, like the sync Redis backend.
+- **A view's `algorithm=` changed the algorithm of every view on MongoDB.**
+  The decorator wrote it into the shared, cached backend's config, which the
+  MongoDB backend reads on every call: after one request to a view with
+  `algorithm="fixed_window"` (or `"token_bucket"`), every view and the
+  middleware switched collections, so a view's count was split in two and it
+  let through up to twice its limit. The decorator no longer touches the
+  backend. The other backends never read that config, so
+  `sliding_window` / `fixed_window` per view were already ignored there: the
+  backend counts every view with its own window algorithm. A view that asks
+  for a different one now logs a warning once; a per-view window algorithm
+  comes in 5.0.
 
 ### Security
 
