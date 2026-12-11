@@ -4,6 +4,27 @@ Upgrade notes between major versions of django-smart-ratelimit, plus minor
 releases that change how requests are counted. To move from
 `django-ratelimit`, see [Migration](migration.md).
 
+## v4.13.0 → v4.13.1
+
+A security and bug-fix release; upgrade as soon as you can if you use
+`@aratelimit`. No settings change. Three things can behave differently:
+
+1. **`@aratelimit` raises where it used to serve the request unlimited.** If
+   its key function raises, or its rate string cannot be parsed (for example
+   `"10/minutes"`), the request now fails with that error, as with
+   `@rate_limit`. Before, it was served with no limit and only a log line.
+   Check your logs for "Async rate limit config error" before upgrading: each
+   one is a view that was not being limited. To exempt some requests, use
+   `@rate_limit` with `skip_if`, which works on async views too.
+2. **The multi backend with `RATELIMIT_FAIL_OPEN = True`** now fails over to
+   the next backend when one is down, and lets requests through only when
+   every backend has failed. Before, a dead first backend let everything
+   through.
+3. **MongoDB only:** a view's `algorithm="fixed_window"` no longer switches the
+   whole backend. If your views relied on it, set
+   `RATELIMIT_MONGODB = {..., "algorithm": "fixed_window"}`; otherwise they are
+   counted in sliding windows, and their current counts start again once.
+
 ## v4.12 → v4.13.0
 
 No code changes are required, but limits count differently, so check any limit
