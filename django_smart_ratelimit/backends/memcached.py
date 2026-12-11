@@ -56,14 +56,14 @@ def _expire_for(period: int) -> int:
 
 
 def _safe_memcached_key(key: str) -> str:
-    """Return a Memcached-safe key (no spaces/control chars, <=250 bytes).
+    """Return a Memcached-safe key (ASCII, no spaces/control chars, <=250 bytes).
 
-    Rate-limit keys are normally short and safe; this guards the rare long or
-    whitespace-containing key by replacing spaces and hashing anything that
-    would exceed Memcached's 250-byte key limit.
+    Rate-limit keys are normally short and safe; this guards the rare long,
+    whitespace-containing or non-ASCII key (a header or query value, a unicode
+    username) by replacing spaces and hashing anything pymemcache would reject.
     """
     key = key.replace(" ", "_")
-    if len(key.encode("utf-8")) > 250 or any(ord(c) < 33 for c in key):
+    if not key.isascii() or len(key) > 250 or any(ord(c) < 33 for c in key):
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         return f"rl:{digest}"
     return key

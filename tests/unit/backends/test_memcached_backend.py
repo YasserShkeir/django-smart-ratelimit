@@ -72,6 +72,56 @@ def test_safe_key_hashes_long_or_control_keys():
     assert _safe_memcached_key("a\nb").startswith("rl:")
 
 
+def test_safe_key_hashes_non_ascii_keys():
+    """Non-ASCII keys are hashed to ASCII.
+
+    pymemcache rejects a non-ASCII key before any I/O, so every request on such
+    a key failed: a 429 each time, or no limit at all with fail-open.
+    """
+    from pymemcache.client.base import check_key_helper
+
+    safe = _safe_memcached_key("ratelimit:user:jos\u00e9")
+    assert safe.startswith("rl:") and safe.isascii()
+    check_key_helper(safe, allow_unicode_keys=False)  # does not raise
+    assert safe != _safe_memcached_key("ratelimit:user:jose")
+
+
+def test_hit_limits_a_non_ascii_key():
+    """End to end through hit(), with pymemcache's own key check."""
+    from pymemcache.client.base import check_key_helper
+
+    class DictClient:
+        """add/incr/decr/get on a dict, checking keys as pymemcache does."""
+
+        def __init__(self):
+            self.data = {}
+
+        def add(self, key, value, expire=0):
+            key = check_key_helper(key, allow_unicode_keys=False)
+            if key in self.data:
+                return False
+            self.data[key] = int(value)
+            return True
+
+        def incr(self, key, delta):
+            key = check_key_helper(key, allow_unicode_keys=False)
+            if key not in self.data:
+                return None
+            self.data[key] += delta
+            return self.data[key]
+
+        def decr(self, key, delta):
+            key = check_key_helper(key, allow_unicode_keys=False)
+            self.data[key] -= delta
+            return self.data[key]
+
+    pytest.importorskip("pymemcache")
+    backend = _backend(fail_open=False)
+    backend._client = DictClient()
+    allowed = [backend.hit("user:jos\u00e9", 60, 2).allowed for _ in range(3)]
+    assert allowed == [True, True, False]
+
+
 def test_explicit_fail_open_false_beats_the_global_setting():
     """fail_open=False is kept when RATELIMIT_FAIL_OPEN is True.
 

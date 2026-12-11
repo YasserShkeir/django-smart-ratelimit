@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   period; the throttles rejected those strings, took the rate as missing and
   allowed the request (with a warning in the log). They now read the period
   as DRF does.
+- **The Memcached backend failed every request on a key that is not ASCII**,
+  such as a `header:` or `get:` key whose value has an accent, or a key built
+  from a unicode username. pymemcache rejects such keys, so each request was
+  a 429, or was never limited with `RATELIMIT_FAIL_OPEN`. They are now hashed,
+  like keys that are too long.
 
 ### Security
 
