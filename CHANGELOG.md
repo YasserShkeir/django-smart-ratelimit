@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`@aratelimit` did not limit requests whose key needs the database.** It
+  resolved the key on the event loop, so a `user` or `user_or_ip` key (or a key
+  callable) raised `SynchronousOnlyOperation` whenever the request's session or
+  user loads from the database, and `@aratelimit` then served the request with
+  no limit. Any client could skip the limit by sending a session cookie, even
+  an invalid one. The key now resolves in a worker thread when it may query
+  the database, and a key or rate that cannot be resolved raises instead of
+  serving the request unlimited (an empty key raises `KeyGenerationError`, as
+  with `@rate_limit`). On async views, `@concurrency_limit` and `@quota` had
+  the same problem and returned a 500 for such requests; their keys (and a
+  quota's `cost` callable) now resolve in the worker thread they already used.
+
 ## [4.13.0] - 2026-11-29
 
 ### Added

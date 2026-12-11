@@ -187,10 +187,15 @@ def quota(
                 request = _get_request_from_args(*args, **kwargs)
                 if request is None:
                     return await func(*args, **kwargs)
-                quota_key, req_cost = _resolve(request, args, kwargs)
-                allowed, _ = await sync_to_async(consume_quota)(
-                    quota_key, limit, period, scope, req_cost
-                )
+
+                # The key and cost resolve in the quota's worker thread: a user
+                # key (the lazy request.user) may query the ORM, which Django
+                # forbids on the event loop.
+                def _consume() -> Tuple[bool, Dict[str, Any]]:
+                    quota_key, req_cost = _resolve(request, args, kwargs)
+                    return consume_quota(quota_key, limit, period, scope, req_cost)
+
+                allowed, _ = await sync_to_async(_consume)()
                 if not allowed and block:
                     return _create_rate_limit_response(
                         _OVER_QUOTA_MESSAGE,

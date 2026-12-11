@@ -33,6 +33,7 @@ from .performance import get_metrics
 from .pipeline import (
     POLICY_ALLOW,
     POLICY_DENY,
+    ResolvedLimit,
     apply_policy_lists,
     handle_shadow_decision,
     resolve_effective_rate,
@@ -358,7 +359,11 @@ def _invoke_global_response_handler(
 
 
 def _resolution_needs_thread(
-    key: Any, rate: Any, cost: Any, adaptive: Any, settings_obj: Any
+    key: Any,
+    rate: Any = None,
+    cost: Any = None,
+    adaptive: Any = None,
+    settings_obj: Any = None,
 ) -> bool:
     """Whether resolving the limit on an async view may block or query the ORM.
 
@@ -1500,6 +1505,10 @@ def aratelimit(
     """
 
     def decorator(func: Callable) -> Callable:
+        # A user key (the lazy request.user) or a callable may query the ORM,
+        # which Django forbids on the event loop: those resolve in a thread.
+        resolve_in_thread = _resolution_needs_thread(key, rate)
+
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             request = _get_request_from_args(*args, **kwargs)
@@ -1521,13 +1530,18 @@ def aratelimit(
 
             backend_instance = get_async_backend(backend)
 
-            # Generate key and parse rate
-            try:
-                limit_key = generate_key(key, request, *args, **kwargs)
-                limit, period = parse_rate(rate_str)
-            except Exception as e:
-                logger.warning(f"Async rate limit config error: {e}")
-                return await func(*args, **kwargs)
+            # A key or rate that cannot be resolved raises; it used to serve
+            # the request with no limit.
+            def _resolve() -> ResolvedLimit:
+                return resolve_effective_rate(
+                    key=key, rate=rate_str, request=request, args=args, kwargs=kwargs
+                )
+
+            if resolve_in_thread:
+                resolved = await sync_to_async(_resolve)()
+            else:
+                resolved = _resolve()
+            limit_key, limit, period = resolved.key, resolved.limit, resolved.period
 
             # Async check
             remaining = 0

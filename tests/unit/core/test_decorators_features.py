@@ -2,11 +2,13 @@ from unittest.mock import Mock
 
 import pytest
 
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
 from django.test import AsyncRequestFactory, RequestFactory, override_settings
 
 from django_smart_ratelimit.backends import clear_backend_cache
 from django_smart_ratelimit.decorator import aratelimit, ratelimit_batch
+from tests.utils import lazy_db_user
 
 
 @pytest.fixture(autouse=True)
@@ -89,3 +91,52 @@ async def test_aratelimit_config():
     # Second POST (still allowed)
     resp = await my_view(request)
     assert resp.status_code == 200
+
+
+@override_settings(
+    RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend"
+)
+async def test_aratelimit_user_key_is_limited():
+    """A user key resolves off the event loop and is enforced.
+
+    It used to raise SynchronousOnlyOperation on the loop for any request
+    whose user (or session) loads from the database, and aratelimit then
+    served the request with no limit at all.
+    """
+
+    @aratelimit(key="user", rate="2/m")
+    async def my_view(request):
+        return HttpResponse("OK")
+
+    codes = []
+    for _ in range(3):
+        request = AsyncRequestFactory().get("/")
+        request.user = lazy_db_user()
+        codes.append((await my_view(request)).status_code)
+    assert codes == [200, 200, 429]
+
+
+@override_settings(
+    RATELIMIT_BACKEND="django_smart_ratelimit.backends.memory.MemoryBackend"
+)
+async def test_aratelimit_raises_when_key_or_rate_cannot_be_resolved():
+    """A key or rate that cannot be resolved raises.
+
+    aratelimit used to log it and serve the request with no limit.
+    """
+
+    def broken_key(request, *args, **kwargs):
+        raise RuntimeError("no key")
+
+    @aratelimit(key=broken_key, rate="2/m")
+    async def keyed(request):
+        return HttpResponse("OK")
+
+    @aratelimit(key="ip", rate="2/minutes")
+    async def bad_rate(request):
+        return HttpResponse("OK")
+
+    with pytest.raises(RuntimeError):
+        await keyed(AsyncRequestFactory().get("/"))
+    with pytest.raises(ImproperlyConfigured):
+        await bad_rate(AsyncRequestFactory().get("/"))

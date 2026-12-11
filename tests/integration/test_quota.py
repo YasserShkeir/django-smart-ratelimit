@@ -6,7 +6,7 @@ import pytest
 
 from django.contrib import admin
 from django.http import HttpResponse
-from django.test import RequestFactory
+from django.test import AsyncRequestFactory, RequestFactory
 from django.utils import timezone
 
 import django_smart_ratelimit.admin  # noqa: F401  (registers QuotaAdmin)
@@ -18,6 +18,7 @@ from django_smart_ratelimit import (
 )
 from django_smart_ratelimit.models import Quota
 from django_smart_ratelimit.quota import _period_bounds
+from tests.utils import lazy_db_user
 
 pytestmark = pytest.mark.django_db
 
@@ -175,6 +176,29 @@ async def test_decorator_async():
     for _ in range(3):
         resp = await view(_req(ip="9.9.9.9"))
         codes.append(resp.status_code)
+    assert codes == [200, 200, 429]
+
+
+# transaction=True: the quota row is written from sync_to_async's worker
+# thread, outside the test's transaction, and must not outlive the test.
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_decorator_async_user_key():
+    """A user key on an async view resolves in the quota's worker thread.
+
+    It was resolved on the event loop, so a user (or session) loaded from the
+    database raised SynchronousOnlyOperation: a 500 for every signed-in user.
+    """
+
+    @quota(key="user", limit=2, period="month")
+    async def view(_request):
+        return HttpResponse("ok")
+
+    codes = []
+    for _ in range(3):
+        request = AsyncRequestFactory().get("/")
+        request.user = lazy_db_user()
+        codes.append((await view(request)).status_code)
     assert codes == [200, 200, 429]
 
 

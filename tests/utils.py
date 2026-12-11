@@ -145,3 +145,21 @@ def create_test_user(
         email=email,
         password=password,
     )
+
+
+def lazy_db_user(pk=7):
+    """A ``request.user`` that, like AuthenticationMiddleware's, loads lazily.
+
+    Loading it raises ``SynchronousOnlyOperation`` on the event loop, as a
+    session or user lookup in the database does under ASGI.
+    """
+    from types import SimpleNamespace
+
+    from django.utils.asyncio import async_unsafe
+    from django.utils.functional import SimpleLazyObject
+
+    @async_unsafe
+    def load():
+        return SimpleNamespace(is_authenticated=True, id=pk, pk=pk)
+
+    return SimpleLazyObject(load)
