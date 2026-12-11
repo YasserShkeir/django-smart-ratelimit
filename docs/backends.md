@@ -206,6 +206,9 @@ RATELIMIT_MULTI_BACKENDS = [
 RATELIMIT_MULTI_BACKEND_STRATEGY = "first_healthy"  # default
 ```
 
+A child that fails hands the request to the next one. `RATELIMIT_FAIL_OPEN`
+applies only once every child has failed.
+
 ## Backend Names as Enums
 
 Backend aliases above are plain strings. If you prefer the enums used for keys

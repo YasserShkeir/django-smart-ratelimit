@@ -77,7 +77,7 @@ class MemcachedBackend(BaseBackend):
     def __init__(
         self,
         algorithm: str = "fixed_window",
-        fail_open: bool = False,
+        fail_open: Optional[bool] = None,
         enable_circuit_breaker: bool = True,
         circuit_breaker_config: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
@@ -97,7 +97,7 @@ class MemcachedBackend(BaseBackend):
         super().__init__(
             enable_circuit_breaker=enable_circuit_breaker,
             circuit_breaker_config=circuit_breaker_config,
-            fail_open=fail_open if fail_open else settings.fail_open,
+            fail_open=settings.fail_open if fail_open is None else fail_open,
             **kwargs,
         )
 

@@ -219,6 +219,12 @@ class MultiBackend(BaseBackend):
                 backend_instance = BackendFactory.create_backend(
                     backend_type, **backend_options
                 )
+                # A child that failed open would answer "allowed" during an
+                # outage and never let the next one take over: children raise,
+                # and this backend applies fail-open once every child failed.
+                # Set after construction, which still uses fail-open to decide
+                # whether a server that is down at startup is fatal.
+                backend_instance.fail_open = False
                 self.backends.append((backend_name, backend_instance))
 
                 log_backend_operation(

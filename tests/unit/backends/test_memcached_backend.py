@@ -72,6 +72,18 @@ def test_safe_key_hashes_long_or_control_keys():
     assert _safe_memcached_key("a\nb").startswith("rl:")
 
 
+def test_explicit_fail_open_false_beats_the_global_setting():
+    """fail_open=False is kept when RATELIMIT_FAIL_OPEN is True.
+
+    ``fail_open if fail_open else settings.fail_open`` read an explicit False
+    as "unset". Building the client opens no connection.
+    """
+    pytest.importorskip("pymemcache")
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        assert _backend(fail_open=False).fail_open is False
+        assert _backend().fail_open is True
+
+
 def test_parse_server_forms():
     assert MemcachedBackend._parse_server("10.0.0.1:11211") == ("10.0.0.1", 11211)
     assert MemcachedBackend._parse_server(["h", 5]) == ("h", 5)

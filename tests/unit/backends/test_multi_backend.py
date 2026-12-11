@@ -501,3 +501,60 @@ def test_explicit_fail_open_false_beats_the_global_setting():
         assert backend.fail_open is False
     finally:
         backend.shutdown()
+
+
+def test_fail_open_children_still_fail_over():
+    """With RATELIMIT_FAIL_OPEN, a dead child no longer answers "allowed".
+
+    Children were built failing open, so a Redis child that was down returned
+    allowed (count 0) instead of raising: the multi backend never reached the
+    next child, the dead one stayed "healthy", and nothing was limited.
+    """
+    pytest.importorskip("redis")
+    with override_settings(
+        RATELIMIT_FAIL_OPEN=True,
+        RATELIMIT_REDIS={"host": "127.0.0.1", "port": 1, "socket_connect_timeout": 1},
+    ):
+        backend = MultiBackend(
+            backends=[
+                {"name": "dead", "type": "redis"},
+                {"name": "memory", "type": "memory"},
+            ],
+            health_check_interval=3600,
+        )
+        try:
+            (_, dead), (_, memory) = backend.backends
+            assert backend.fail_open is True
+            assert [backend.hit("multi:failover", 60, 2).allowed for _ in range(3)] == [
+                True,
+                True,
+                False,
+            ]
+            assert memory.get_count("multi:failover", 60) == 2
+            assert backend._backend_health[id(dead)] is False
+        finally:
+            backend.shutdown()
+
+
+def test_fail_open_applies_once_every_child_failed():
+    """The multi backend itself still fails open when every child is down."""
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [
+                MockBackend(fail_operations=True),
+                MockBackend(fail_operations=True),
+            ]
+            backend = MultiBackend(
+                backends=[
+                    {"name": "a", "backend": "mock.Backend"},
+                    {"name": "b", "backend": "mock.Backend"},
+                ],
+                health_check_interval=3600,
+            )
+    try:
+        assert [child.fail_open for _, child in backend.backends] == [False, False]
+        assert backend.hit("multi:all-down", 60, 1).allowed is True
+    finally:
+        backend.shutdown()

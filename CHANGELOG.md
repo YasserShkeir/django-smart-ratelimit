@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The database and Memcached backends' `fail_open=False` was read as "use
+  `RATELIMIT_FAIL_OPEN`", so it could not turn fail-open off for one backend.
+  It now overrides the setting, as on the other backends.
+
 ### Security
 
 - **`@aratelimit` did not limit requests whose key needs the database.** It
@@ -20,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `@rate_limit`). On async views, `@concurrency_limit` and `@quota` had
   the same problem and returned a 500 for such requests; their keys (and a
   quota's `cost` callable) now resolve in the worker thread they already used.
+- **The multi backend stopped limiting during an outage when
+  `RATELIMIT_FAIL_OPEN` was on.** Its children were built failing open, so a
+  child whose server was down answered "allowed" instead of raising: the next
+  child never took over, the dead one stayed marked healthy, and no request was
+  limited until the server came back. Children now report their errors to the
+  multi backend, which fails over and applies `RATELIMIT_FAIL_OPEN` only once
+  every child has failed.
 
 ## [4.13.0] - 2026-11-29
 

@@ -142,6 +142,20 @@ class TestDatabaseBackendTokenBucket:
 class TestDatabaseBackendFailOpen:
     """Test DatabaseBackend fail_open behavior."""
 
+    def test_explicit_fail_open_false_beats_the_global_setting(self):
+        """fail_open=False is kept when RATELIMIT_FAIL_OPEN is True.
+
+        ``fail_open if fail_open else settings.fail_open`` read an explicit
+        False as "unset".
+        """
+        from django.test import override_settings
+
+        with override_settings(RATELIMIT_FAIL_OPEN=True):
+            closed = DatabaseBackend(fail_open=False, enable_background_cleanup=False)
+            default = DatabaseBackend(enable_background_cleanup=False)
+        assert closed.fail_open is False
+        assert default.fail_open is True
+
     def test_fail_open_on_error(self, fail_open_backend):
         """Test fail_open allows request on database error."""
         key = "test:failopen:error"

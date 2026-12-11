@@ -59,7 +59,7 @@ class DatabaseBackend(BaseBackend):
         algorithm: Algorithm to use ('fixed_window', 'sliding_window', 'token_bucket')
         cleanup_interval: Seconds between cleanup runs (default: 300)
         batch_cleanup_size: Number of records to delete per cleanup batch (default: 1000)
-        fail_open: Allow requests on backend failure (default: False)
+        fail_open: Allow requests on backend failure (default: RATELIMIT_FAIL_OPEN)
     """
 
     name = "database"
@@ -67,7 +67,7 @@ class DatabaseBackend(BaseBackend):
     def __init__(
         self,
         algorithm: str = "fixed_window",
-        fail_open: bool = False,
+        fail_open: Optional[bool] = None,
         cleanup_interval: int = 300,
         batch_cleanup_size: int = 1000,
         enable_circuit_breaker: bool = True,
@@ -96,7 +96,7 @@ class DatabaseBackend(BaseBackend):
         super().__init__(
             enable_circuit_breaker=enable_circuit_breaker,
             circuit_breaker_config=circuit_breaker_config,
-            fail_open=fail_open if fail_open else settings.fail_open,
+            fail_open=settings.fail_open if fail_open is None else fail_open,
             **kwargs,
         )
 
