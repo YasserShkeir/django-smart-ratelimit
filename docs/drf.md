@@ -111,6 +111,10 @@ Each throttle resolves its rate in this order:
 1. The class-level `rate` attribute, if set (e.g. `rate = "50/hour"`).
 2. `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"][scope]`.
 
+As in DRF, only the first letter of a word period counts, so `"100/days"`,
+`"10/minutes"` and `"5/mins"` work as they do with DRF's own throttles. The
+library's windows (`"10/30s"`, `"100/5m"`) work too.
+
 `rate` may also be a callable `(throttle, request) -> str` for dynamic limits:
 
 ```python

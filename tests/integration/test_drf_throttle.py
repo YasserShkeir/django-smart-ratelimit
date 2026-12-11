@@ -102,6 +102,25 @@ class SmartRateLimitThrottleTestCase(APITestCase):
             with pytest.raises(ImportError, match="django-rest-framework"):
                 SmartRateLimitThrottle()
 
+    def test_rates_drf_accepts_are_enforced(self):
+        """DRF reads only a period's first letter ("3/days", "3/minutes").
+
+        parse_rate rejected those, and the throttle treated the rate as missing
+        and let every request through.
+        """
+        from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+        for i, rate in enumerate(("3/days", "3/minutes", "3/mins", "3/hr", "3/s")):
+
+            class Throttle(SmartRateLimitThrottle):
+                pass
+
+            Throttle.rate = rate
+            throttle = Throttle()
+            request = self.factory.get("/", REMOTE_ADDR=f"198.51.100.{i}")
+            allowed = [throttle.allow_request(request, Mock()) for _ in range(4)]
+            assert allowed == [True, True, True, False], rate
+
     def test_custom_key_func(self):
         """Test throttle with custom key_func."""
         from django_smart_ratelimit.integrations.drf import (

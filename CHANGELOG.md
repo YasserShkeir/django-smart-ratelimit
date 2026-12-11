@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend counts every view with its own window algorithm. A view that asks
   for a different one now logs a warning once; a per-view window algorithm
   comes in 5.0.
+- **DRF throttles let every request through for rates DRF accepts, such as
+  `"100/days"` or `"10/minutes"`.** DRF reads only the first letter of the
+  period; the throttles rejected those strings, took the rate as missing and
+  allowed the request (with a warning in the log). They now read the period
+  as DRF does.
 
 ### Security
 

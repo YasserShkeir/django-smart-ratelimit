@@ -165,6 +165,12 @@ class SmartRateLimitThrottle(_ThrottleBase):
 
         if not rate:
             raise ValueError("Rate must be specified")
+        # Like DRF, read only the first letter of a word period ("100/days",
+        # "10/minutes", "5/mins"): parse_rate rejected those, and a rate that
+        # cannot be parsed lets every request through.
+        num, _, period = rate.partition("/")
+        if period.isalpha():
+            rate = f"{num}/{period[0]}"
         return parse_rate(rate)
 
     def _get_rate(self, request: HttpRequest, view: Any) -> str:
