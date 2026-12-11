@@ -41,6 +41,7 @@ Install only the backends and integrations you need:
 | `all` | all of the above | Install everything above |
 | `geoip` | `geoip2` | Country lookup for [geographic limits](geographic.md) (not in `all`) |
 | `graphql` | `graphene` | [GraphQL](graphql.md) middleware for Graphene (not in `all`) |
+| `dmr` | `django-modern-rest` | [django-modern-rest](dmr.md) throttles; Python 3.11+, Django 5.0+ (not in `all`) |
 
 ```bash
 # A single extra

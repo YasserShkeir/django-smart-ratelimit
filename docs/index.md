@@ -35,6 +35,11 @@
   `SmartRateLimitThrottle`) bridge Django REST Framework's throttling interface
   to this library. Install with `pip install django-smart-ratelimit[drf]`. See
   [DRF](drf.md).
+- **django-modern-rest Throttles**: `SmartSyncThrottle` and `SmartAsyncThrottle`
+  plug this library's backends and algorithms into
+  [django-modern-rest](https://github.com/wemake-services/django-modern-rest)
+  controllers. Install with `pip install django-smart-ratelimit[dmr]`. See
+  [django-modern-rest](dmr.md).
 - **Observability**: Built-in Prometheus `/metrics`, OpenTelemetry spans and
   metrics via `instrument_rate_limit()`, and a JSON log formatter
   (`django_smart_ratelimit.logging.JSONFormatter`) for log pipelines such as
