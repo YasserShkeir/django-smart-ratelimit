@@ -16,12 +16,14 @@ dmr = pytest.importorskip("dmr", reason="django-modern-rest not installed")
 
 from dmr import Controller, modify  # noqa: E402
 from dmr.plugins.msgspec import MsgspecSerializer  # noqa: E402
+from dmr.test.throttling import assert_throttling  # noqa: E402
 from dmr.throttling import Rate  # noqa: E402
 from dmr.throttling.cache_keys import BaseThrottleCacheKey  # noqa: E402
 from dmr.throttling.headers import RateLimitIETFDraft, RetryAfter  # noqa: E402
 
 from django_smart_ratelimit.backends import clear_backend_cache  # noqa: E402
 from django_smart_ratelimit.backends.memory import MemoryBackend  # noqa: E402
+from django_smart_ratelimit.integrations import dmr as smart_dmr  # noqa: E402
 from django_smart_ratelimit.integrations.dmr import (  # noqa: E402
     SmartAsyncThrottle,
     SmartSyncThrottle,
@@ -188,7 +190,7 @@ def test_explicit_backend_instance_is_used():
     with patch.object(backend, "hit", wraps=backend.hit) as hit:
         assert codes(call(view, 2)) == [200, 429]
     assert hit.call_count == 2
-    assert hit.call_args.args[0].startswith("dmr:sliding_window:RemoteAddr::")
+    assert hit.call_args.args[0].startswith("dmr:window:")
 
 
 # -- backend failures ---------------------------------------------------------
@@ -211,20 +213,55 @@ def test_backend_error_follows_fail_open(fail_open, expected):
 def test_async_backend_error_follows_fail_open(fail_open, expected):
     backend = MemoryBackend()
     backend.fail_open = fail_open
-
-    async def broken_ahit(*args, **kwargs):
-        raise ConnectionError("backend down")
-
     view = async_controller(SmartAsyncThrottle(5, Rate.minute, backend=backend))
-    with patch.object(backend, "ahit", broken_ahit):
+    # The memory backend has no native ahit, so the async throttle calls hit()
+    # in a worker thread.
+    with patch.object(backend, "hit", _broken_hit):
         assert codes(acall(view, 1)) == [expected]
 
 
-def test_misconfigured_backend_raises_instead_of_allowing():
-    view = sync_controller(SmartSyncThrottle(5, Rate.minute, backend="no.such.Backend"))
-    with override_settings(RATELIMIT_FAIL_OPEN=True):
-        with pytest.raises(ImproperlyConfigured):
-            call(view, 1)
+class NativeAsyncMemory(MemoryBackend):
+    """A backend with its own ahit, like the async Redis backend."""
+
+    async def ahit(self, key, period, limit, cost=1):
+        return self.hit(key, period, limit, cost)
+
+
+def test_async_native_ahit_is_awaited_without_a_thread():
+    hops = []
+    real = smart_dmr.sync_to_async
+
+    def counting(func, *args, **kwargs):
+        hops.append(func.__name__)
+        return real(func, *args, **kwargs)
+
+    view = async_controller(
+        SmartAsyncThrottle(1, Rate.minute, backend=NativeAsyncMemory())
+    )
+    with patch.object(smart_dmr, "sync_to_async", counting):
+        assert codes(acall(view, 2)) == [200, 429]
+    # No thread for the count; one, on the 429 only, for the reset time.
+    assert hops == ["_window_reset"]
+
+
+def test_unknown_backend_fails_when_the_controller_is_built():
+    with pytest.raises(ImproperlyConfigured, match="unknown backend"):
+        sync_controller(SmartSyncThrottle(5, Rate.minute, backend="no.such.Backend"))
+
+
+@pytest.mark.parametrize("fail_open, expected", [(True, 200), (False, 429)])
+def test_redis_down_at_startup_follows_fail_open(fail_open, expected):
+    # RedisBackend reports a failed first connection as ImproperlyConfigured;
+    # at request time that is a backend failure like any other, not a 500.
+    pytest.importorskip("redis")
+    with override_settings(
+        RATELIMIT_BACKEND="redis",
+        RATELIMIT_REDIS={"host": "127.0.0.1", "port": 1},
+        RATELIMIT_FAIL_OPEN=fail_open,
+    ):
+        clear_backend_cache()
+        view = sync_controller(SmartSyncThrottle(5, Rate.minute))
+        assert codes(call(view, 1)) == [expected]
 
 
 # -- configuration ------------------------------------------------------------
@@ -234,6 +271,9 @@ def test_misconfigured_backend_raises_instead_of_allowing():
     "kwargs",
     [
         {"algorithm": "gcra"},
+        # The window belongs to the backend (RATELIMIT_ALGORITHM).
+        {"algorithm": "sliding_window"},
+        {"algorithm": "fixed_window"},
         {"cost": 0},
         {"cost": True},
     ],
@@ -248,21 +288,83 @@ def test_zero_limit_is_refused():
         SmartAsyncThrottle(0, Rate.minute)
 
 
-def test_window_algorithm_must_match_the_setting():
-    with pytest.raises(ImproperlyConfigured, match="RATELIMIT_ALGORITHM"):
-        sync_controller(SmartSyncThrottle(5, Rate.minute, algorithm="fixed_window"))
-    # The configured one is fine.
-    sync_controller(SmartSyncThrottle(5, Rate.minute, algorithm="sliding_window"))
+@pytest.mark.parametrize(
+    "algorithm, backend",
+    [
+        ("token_bucket", "memcached"),
+        ("leaky_bucket", "memcached"),
+        ("leaky_bucket", "multi"),
+        ("token_bucket", "mongodb"),
+    ],
+)
+def test_bucket_on_a_backend_that_cannot_run_it_is_refused(algorithm, backend):
+    with pytest.raises(ImproperlyConfigured, match="cannot run it"):
+        sync_controller(
+            SmartSyncThrottle(5, Rate.minute, algorithm=algorithm, backend=backend)
+        )
+
+
+@pytest.mark.parametrize(
+    "algorithm, backend",
+    [
+        ("token_bucket", "memory"),
+        ("token_bucket", "database"),
+        ("token_bucket", "redis"),
+        ("leaky_bucket", "database"),
+        ("leaky_bucket", "redis"),
+        ("leaky_bucket", "memory"),
+    ],
+)
+def test_bucket_on_a_backend_that_runs_it_is_accepted(algorithm, backend):
+    # Only the class is checked: nothing connects.
+    sync_controller(
+        SmartSyncThrottle(5, Rate.minute, algorithm=algorithm, backend=backend)
+    )
+
+
+def test_replace_resizes_the_bucket_with_the_limit():
+    throttle = SmartSyncThrottle(
+        5,
+        Rate.minute,
+        algorithm="token_bucket",
+        algorithm_config={"bucket_size": 20, "allow_partial": True},
+    )
+    assert throttle.replace(max_requests=2).algorithm_config == {"allow_partial": True}
+    # An explicit config, or a change that is not the limit, keeps it.
+    assert throttle.replace(
+        max_requests=2, algorithm_config={"bucket_size": 3}
+    ).algorithm_config == {"bucket_size": 3}
+    assert throttle.replace(cost=2).algorithm_config["bucket_size"] == 20
+
+
+def test_dmr_assert_throttling_helper_works():
+    class Items(Controller[MsgspecSerializer]):
+        throttling = (
+            SmartSyncThrottle(
+                100,
+                Rate.minute,
+                algorithm="token_bucket",
+                algorithm_config={"bucket_size": 20},
+            ),
+        )
+
+        def get(self) -> str:
+            return "ok"
+
+    factory = RequestFactory()
+    response, _ = assert_throttling(
+        Items, lambda: factory.get("/items/", REMOTE_ADDR="203.0.113.9")
+    )
+    assert response.status_code == 429
 
 
 def test_replace_keeps_the_class_and_other_arguments():
     throttle = SmartSyncThrottle(
         5, Rate.minute, algorithm="token_bucket", algorithm_config={"bucket_size": 9}
     )
-    copy = throttle.replace(max_requests=7)
+    copy = throttle.replace(cost=3)
     assert type(copy) is SmartSyncThrottle
-    assert copy.max_requests == 7
-    assert copy.duration_in_seconds == 60
+    assert (copy.max_requests, copy.duration_in_seconds, copy.cost) == (5, 60, 3)
     assert copy.algorithm == "token_bucket"
     assert copy.algorithm_config == {"bucket_size": 9}
     with pytest.raises(TypeError):
@@ -329,3 +431,89 @@ def test_copy_replace():
     changed = copy.replace(throttle, max_requests=9)
     assert type(changed) is SmartAsyncThrottle
     assert (changed.max_requests, changed.cost) == (9, 2)
+
+
+def test_throttles_differing_in_cost_or_config_keep_separate_counters():
+    view = sync_controller(
+        SmartSyncThrottle(4, Rate.minute), SmartSyncThrottle(4, Rate.minute, cost=2)
+    )
+    assert codes(call(view, 4)) == [200, 200, 429, 429]
+
+    small = SmartSyncThrottle(
+        1, Rate.minute, algorithm="token_bucket", algorithm_config={"bucket_size": 2}
+    )
+    large = SmartSyncThrottle(
+        1, Rate.minute, algorithm="token_bucket", algorithm_config={"bucket_size": 5}
+    )
+    assert codes(call(sync_controller(small, large), 3, ip="203.0.113.7")) == [
+        200,
+        200,
+        429,
+    ]
+
+
+def test_bucket_retry_after_is_not_cut_to_the_window():
+    # One token every 200 s: the wait is longer than the 60 s window.
+    throttle = SmartSyncThrottle(
+        1,
+        Rate.minute,
+        algorithm="token_bucket",
+        algorithm_config={"bucket_size": 1, "refill_rate": 0.005},
+    )
+    denied = call(sync_controller(throttle), 2)[1]
+    assert denied.status_code == 429
+    assert 190 <= int(denied["Retry-After"]) <= 200
+
+
+def test_remaining_never_exceeds_the_limit():
+    throttle = SmartSyncThrottle(
+        10, Rate.minute, algorithm="token_bucket", algorithm_config={"bucket_size": 20}
+    )
+    seen = {}
+
+    class Items(Controller[MsgspecSerializer]):
+        throttling = (throttle,)
+
+        def get(self) -> str:
+            seen.update(throttle.report_usage(self.api_endpoints["GET"], self))
+            return "ok"
+
+    call(Items.as_view(), 1)
+    assert seen["X-RateLimit-Limit"] == "10"
+    assert seen["X-RateLimit-Remaining"] == "10"
+
+
+def test_async_throttle_builds_the_backend_off_the_event_loop():
+    built_on_loop = []
+    real_get_backend = smart_dmr.get_backend
+
+    def spy(name=None):
+        try:
+            asyncio.get_running_loop()
+            built_on_loop.append(True)
+        except RuntimeError:
+            built_on_loop.append(False)
+        return real_get_backend(name)
+
+    clear_backend_cache()
+    view = async_controller(SmartAsyncThrottle(5, Rate.minute))
+    with patch.object(smart_dmr, "get_backend", spy):
+        assert codes(acall(view, 3)) == [200, 200, 200]
+    # Built once, in a worker thread; later requests use the cached backend.
+    assert built_on_loop == [False]
+
+
+def test_async_window_check_is_one_thread_hop():
+    hops = []
+    real = smart_dmr.sync_to_async
+
+    def counting(func, *args, **kwargs):
+        hops.append(getattr(func, "__name__", repr(func)))
+        return real(func, *args, **kwargs)
+
+    view = async_controller(SmartAsyncThrottle(1, Rate.minute))
+    acall(view, 1)  # builds the backend
+    hops.clear()
+    with patch.object(smart_dmr, "sync_to_async", counting):
+        assert codes(acall(view, 1)) == [429]
+    assert hops == ["_window_check"]

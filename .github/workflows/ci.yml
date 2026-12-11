@@ -29,10 +29,11 @@ jobs:
         # optional-dependency modules (redis, mongodb, drf, jwt, prometheus,
         # opentelemetry, ...) are importable and therefore actually type
         # checked by the pre-commit mypy hook, which runs this environment's
-        # mypy. With only [dev] those modules are skipped.
+        # mypy. With only [dev] those modules are skipped. The dmr extra is
+        # not in [all] (it needs Python 3.11+), so it is added by name.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[all,dev]"
+          pip install -e ".[all,dev,dmr]"
 
       - name: Run pre-commit hooks (includes mypy)
         run: pre-commit run --all-files

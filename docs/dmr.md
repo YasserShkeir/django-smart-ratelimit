@@ -6,9 +6,10 @@ Django's cache or in Redis. `SmartSyncThrottle` and `SmartAsyncThrottle` keep
 dmr's throttling interface and count with this library instead, so a dmr
 endpoint can use:
 
-- the sliding window, fixed window, token bucket and leaky bucket algorithms;
-- the Redis, database, MongoDB, Memcached and memory backends, and the multi
-  backend with failover;
+- this library's backends: Redis, database, MongoDB, Memcached, memory, and the
+  multi backend with failover;
+- the sliding or fixed window, and the token and leaky buckets on the backends
+  that run them ([table below](#which-backend-runs-which-algorithm));
 - `RATELIMIT_FAIL_OPEN`, `RATELIMIT_ENABLE` and the Prometheus middleware.
 
 dmr's own parts stay as they are: its cache keys (`RemoteAddr`, `UserPk`,
@@ -102,19 +103,36 @@ DMR_SETTINGS = {
 | `duration_in_seconds` | required | Window length in seconds, or a dmr `Rate` |
 | `cache_key` | `RemoteAddr()` | dmr cache key: who is counted. When it returns `None`, the request is not checked |
 | `response_headers` | `XRateLimit()`, `RetryAfter()` | dmr header providers for the 429 response |
-| `algorithm` | `None` | `None` (the backend's window, `RATELIMIT_ALGORITHM`), `"token_bucket"` or `"leaky_bucket"` |
-| `algorithm_config` | `None` | Bucket options, e.g. `{"bucket_size": 20}`; see [Algorithms](algorithms.md) |
+| `algorithm` | `None` | `None` to count with the backend's window, `"token_bucket"` or `"leaky_bucket"` |
+| `algorithm_config` | `None` | Token bucket: `bucket_size`, `refill_rate`, `initial_tokens`, `allow_partial`. Leaky bucket: `bucket_capacity`, `leak_rate`, `initial_level`. See [Algorithms](algorithms.md) |
 | `backend` | `None` | `None` for the configured backend; a backend name or dotted path (`"redis"`, `"database"`, `"multi"`...); or a backend instance |
 | `cost` | `1` | How many requests one call counts as |
 
-The window algorithm belongs to the backend and is set by
-`RATELIMIT_ALGORITHM`. Passing `algorithm="sliding_window"` or
-`algorithm="fixed_window"` is allowed only when it matches that setting;
-otherwise dmr raises `ImproperlyConfigured` when it builds the controller,
-instead of counting with the other window without telling you.
-
 `replace()` (and `copy.replace()` on Python 3.13+) accepts all of the
-arguments above.
+arguments above. When it changes `max_requests` or `duration_in_seconds` and
+`algorithm_config` is not given, the bucket sizes and rates in
+`algorithm_config` are dropped, so the bucket follows the new limit. dmr's test
+helpers (`assert_throttling`, `reduced_throttling`) rely on this.
+
+## Which backend runs which algorithm
+
+The window (sliding or fixed) belongs to the backend: `RATELIMIT_ALGORITHM`
+sets it, and Memcached always counts with a fixed window. The bucket
+algorithms need a backend that can store a bucket:
+
+| Backend | Window | `token_bucket` | `leaky_bucket` |
+| --- | --- | --- | --- |
+| `memory` | yes | yes | yes |
+| `redis`, `redis_cluster` | yes | yes | yes |
+| `database` | yes | yes | yes |
+| `async_redis` | yes | no | no |
+| `mongodb` | yes | no | no |
+| `memcached` | yes | no | no |
+| `multi` | yes | no | no |
+
+A throttle with a bucket algorithm on a backend that cannot run it raises
+`ImproperlyConfigured` when dmr builds the controller, at startup, instead of
+failing on every request.
 
 ## What a 429 looks like
 
@@ -132,22 +150,27 @@ Retry-After: 60
 
 `Retry-After` and `X-RateLimit-Reset` are the seconds until a request would be
 allowed again: the end of the window for the window algorithms, the time to
-refill or drain enough for the bucket algorithms. With `RateLimitIETFDraft()`
-in `response_headers`, the 429 lists every throttle of the endpoint, as dmr's
-own throttles do.
+refill or drain enough for the bucket algorithms (which can be longer than the
+window when the rate is slow). `X-RateLimit-Remaining` never exceeds
+`max_requests`, even for a bucket configured larger. With
+`RateLimitIETFDraft()` in `response_headers`, the 429 lists every throttle of
+the endpoint, as dmr's own throttles do.
 
 `report_usage(endpoint, controller)` (and dmr's `ThrottlingReport`) returns the
 same headers for the current usage without counting a request.
 
 ## Keys
 
-The storage key is `dmr:<algorithm>:<cache key name>::<hash>`, where the hash
-is dmr's own: it covers the endpoint, the HTTP method, the identity from the
-cache key, the limit and the window. Two consequences:
+The storage key is `dmr:<window|token_bucket|leaky_bucket>:<options>:<dmr key>`.
+dmr's key covers the endpoint, the HTTP method, the identity from the cache
+key, the limit and the window; `<options>` is a short hash of the algorithm,
+`cost` and `algorithm_config`. So:
 
 - every endpoint and method is counted separately, even under a project-wide
   throttle;
-- changing a throttle's limit or window starts a new counter.
+- two throttles on one endpoint never share a counter;
+- changing a throttle's limit, window, cost or bucket options starts a new
+  counter.
 
 `RemoteAddr` reads `REMOTE_ADDR`. Behind a proxy, configure the proxy (or a
 middleware) so that `REMOTE_ADDR` is the client's address, as dmr's docs
@@ -156,12 +179,18 @@ functions, not to dmr's cache keys.
 
 ## When the backend fails
 
-- A backend error (Redis down, a database timeout) follows the backend's
-  `fail_open`, which comes from `RATELIMIT_FAIL_OPEN`: allow the request and
-  log a warning, or answer 429 and log an error.
-- A configuration error, such as an unknown backend name, raises
-  `ImproperlyConfigured` whatever `RATELIMIT_FAIL_OPEN` says.
+- The configuration is checked when dmr builds the controller, without
+  connecting to anything: an unknown backend name, or a bucket algorithm the
+  backend cannot run, raises `ImproperlyConfigured` at startup.
+- At request time every backend error, including a Redis server that is down
+  when the first request arrives, follows the backend's `fail_open` (from
+  `RATELIMIT_FAIL_OPEN`): allow the request and log a warning, or answer 429
+  and log an error.
 - `RATELIMIT_ENABLE = False` turns the throttles off.
+
+`SmartAsyncThrottle` never blocks the event loop: it awaits a backend with a
+native async `ahit` (the async Redis backend) and runs anything else, including
+building the backend the first time, in one worker thread per request.
 
 dmr passes its throttles an in-process lock for its non-atomic Django cache
 backend. These throttles do not take it: the backends count atomically
