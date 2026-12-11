@@ -532,21 +532,10 @@ class RecordingLock:
         return False
 
 
-class GenericBucketMemory(MemoryBackend):
-    """A memory backend whose leaky bucket goes through get()/set()."""
-
-    def get(self, key):
-        # MemoryBackend.get() returned its entry wrapper before 4.13.1.
-        entry = super().get(key)
-        if isinstance(entry, dict) and "expires_at" in entry:
-            return entry["value"]
-        return entry
-
-
 @pytest.mark.parametrize(
     "backend_cls, algorithm, locked",
     [
-        (GenericBucketMemory, "leaky_bucket", True),
+        (MemoryBackend, "leaky_bucket", True),  # runs on get()/set()
         (MemoryBackend, "token_bucket", False),  # native, atomic in the backend
         (MemoryBackend, None, False),  # window: hit() is atomic
     ],
@@ -570,7 +559,7 @@ def test_dmr_lock_is_taken_only_for_a_non_atomic_bucket(backend_cls, algorithm, 
 
 def test_async_dmr_lock_is_taken_for_a_non_atomic_bucket():
     throttle = SmartAsyncThrottle(
-        2, Rate.minute, algorithm="leaky_bucket", backend=GenericBucketMemory()
+        2, Rate.minute, algorithm="leaky_bucket", backend=MemoryBackend()
     )
     view = async_controller(throttle)
     with patch.object(throttle, "_bucket_guard", wraps=throttle._bucket_guard) as guard:
