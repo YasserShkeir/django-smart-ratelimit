@@ -148,6 +148,30 @@ class MemoryBackendTest(BaseBackendTestCase):
             self.assertEqual(final_count, 0)
 
 
+class MemoryBackendStorageTest(unittest.TestCase):
+    """The generic get/set storage the bucket algorithms use."""
+
+    def test_get_returns_the_stored_value_until_it_expires(self):
+        """get() returned the internal {"value", "expires_at"} entry.
+
+        The generic leaky bucket json-decoded it and raised TypeError on
+        every call after the first.
+        """
+        backend = MemoryBackend(enable_background_cleanup=False)
+        try:
+            with patch("time.time", return_value=1000.0):
+                backend.set("x", '{"a": 1}', 60)
+                backend.set("forever", "v")
+                self.assertEqual(backend.get("x"), '{"a": 1}')
+                self.assertEqual(backend.get("forever"), "v")
+                self.assertIsNone(backend.get("missing"))
+            with patch("time.time", return_value=1061.0):
+                self.assertIsNone(backend.get("x"))
+                self.assertEqual(backend.get("forever"), "v")
+        finally:
+            backend.shutdown()
+
+
 class MemoryBackendEvictionTest(unittest.TestCase):
     """At max_keys, expired counters go first; evicting live ones is logged."""
 

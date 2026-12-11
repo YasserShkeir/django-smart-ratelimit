@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while an expired one was still stored (expired entries were swept a cleanup
   interval at a time). Expired entries now go first, and evicting live ones,
   whose counts restart, logs a warning at most once per cleanup interval.
+- **`MemoryBackend.get()` returned its internal `{"value", "expires_at"}`
+  entry instead of the stored value**, and ignored the expiry. The generic
+  leaky bucket, which the DRF throttles use with `algorithm = "leaky_bucket"`
+  on the memory backend, then raised on every request after the first: every
+  request was denied (or, with `RATELIMIT_FAIL_OPEN`, allowed). `get()` now
+  returns the value, or `None` once it has expired. (`@rate_limit` never used
+  that path on the memory backend: it logs a warning and counts in windows.)
 
 ### Security
 

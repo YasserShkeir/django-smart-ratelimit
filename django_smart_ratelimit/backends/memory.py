@@ -730,9 +730,15 @@ class MemoryBackend(BaseBackend):
     # Generic storage methods for algorithm implementations
 
     def get(self, key: str) -> Any:
-        """Get value for a key."""
+        """Get the value stored under ``key``; None if absent or expired."""
         with self._lock:
-            return self._storage.get(key)
+            entry = self._storage.get(key)
+        if entry is None or (
+            entry["expires_at"] is not None
+            and entry["expires_at"] <= get_current_timestamp()
+        ):
+            return None
+        return entry["value"]
 
     def set(self, key: str, value: Any, expiration: Optional[int] = None) -> bool:
         """Set value for a key with optional expiration."""

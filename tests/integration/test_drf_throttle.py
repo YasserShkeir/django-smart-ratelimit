@@ -121,6 +121,26 @@ class SmartRateLimitThrottleTestCase(APITestCase):
             allowed = [throttle.allow_request(request, Mock()) for _ in range(4)]
             assert allowed == [True, True, True, False], rate
 
+    def test_leaky_bucket_throttle_on_the_memory_backend(self):
+        """algorithm="leaky_bucket" on the memory backend limits as configured.
+
+        Its generic path read MemoryBackend.get()'s internal entry dict and
+        raised on every request after the first, which the throttle treated
+        as a backend error: every request was then denied (or, with
+        fail-open, allowed).
+        """
+        from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+        class LeakyThrottle(SmartRateLimitThrottle):
+            rate = "3/m"
+            algorithm = "leaky_bucket"
+            algorithm_config = {"leak_rate": 0}
+
+        throttle = LeakyThrottle()
+        request = self.factory.get("/", REMOTE_ADDR="198.51.100.77")
+        allowed = [throttle.allow_request(request, Mock()) for _ in range(4)]
+        assert allowed == [True, True, True, False]
+
     def test_custom_key_func(self):
         """Test throttle with custom key_func."""
         from django_smart_ratelimit.integrations.drf import (
