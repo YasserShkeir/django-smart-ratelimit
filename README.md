@@ -20,6 +20,7 @@ A high-performance rate limiting library for Django. Protects your APIs from abu
 - **Cost-Based (Weighted) Limiting** -- Charge expensive requests more of the budget via a per-request `cost` ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/))
 - **CIDR Allow/Deny Lists** -- IPv4/IPv6 allowlists and denylists from inline CIDRs, files, or URL feeds ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/configuration/))
 - **DRF Throttle Adapter** -- Drop-in `BaseThrottle` classes for Django REST Framework ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/drf/))
+- **django-modern-rest Throttles** -- `SmartSyncThrottle` / `SmartAsyncThrottle` for django-modern-rest controllers ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/dmr/))
 - **Observability** -- Prometheus `/metrics`, OpenTelemetry spans and metrics, and a JSON log formatter ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/observability/))
 - **Type-Safe Enums** -- Optional `Algorithm` and `RateLimitKey` enums for autocomplete and typo-proof config
 - **Configurable Proxy Trust** -- `RATELIMIT_TRUSTED_PROXIES` for spoof-resistant client IP extraction behind load balancers (new in v3.1)

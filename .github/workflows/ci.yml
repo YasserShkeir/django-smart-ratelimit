@@ -29,10 +29,11 @@ jobs:
         # optional-dependency modules (redis, mongodb, drf, jwt, prometheus,
         # opentelemetry, ...) are importable and therefore actually type
         # checked by the pre-commit mypy hook, which runs this environment's
-        # mypy. With only [dev] those modules are skipped.
+        # mypy. With only [dev] those modules are skipped. The dmr extra is
+        # not in [all] (it needs Python 3.11+), so it is added by name.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[all,dev]"
+          pip install -e ".[all,dev,dmr]"
 
       - name: Run pre-commit hooks (includes mypy)
         run: pre-commit run --all-files
@@ -199,6 +200,11 @@ jobs:
           # 5.2.x). Required for the Python 3.14 cells, since Python 3.14 support
           # landed mid-series (Django 5.2.8); the bare "==5.2" pins 5.2.0.
           pip install -e ".[all,dev]" "Django==${{ matrix.django-version }}.*"
+          # The dmr integration's tests: django-modern-rest needs Python 3.11+
+          # and Django 5.0+, and its msgspec serializer has no 3.15 wheel yet.
+          if python -c "import sys, django; sys.exit(not ((3, 11) <= sys.version_info[:2] < (3, 15) and django.VERSION >= (5, 0)))"; then
+            pip install "django-modern-rest[msgspec]>=0.17" "Django==${{ matrix.django-version }}.*"
+          fi
           # psycopg2-binary is only needed by the Postgres-backed coverage cell;
           # other cells use SQLite. Avoids a source build on Pythons without a
           # published wheel.

@@ -75,6 +75,10 @@ geoip = [
 graphql = [
     "graphene>=3.0",
 ]
+# Not in "all": django-modern-rest needs Python 3.11+ and Django 5.0+.
+dmr = [
+    "django-modern-rest>=0.17",
+]
 all = [
     "redis>=4.0",
     "hiredis>=2.0",

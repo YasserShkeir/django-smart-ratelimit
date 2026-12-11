@@ -32,13 +32,7 @@ def get_backend(backend_name: Optional[str] = None) -> BaseBackend:
     from django_smart_ratelimit.config import get_settings
 
     settings = get_settings()
-
-    if backend_name is None:
-        # Check if multi-backend is configured
-        if settings.multi_backends:
-            backend_name = "multi"
-        else:
-            backend_name = settings.backend_class
+    backend_name = _backend_name(backend_name)
 
     # Return cached instance if available
     if backend_name in _backend_instances:
@@ -130,6 +124,25 @@ def get_async_backend(backend_name: Optional[str] = None) -> BaseBackend:
 
     # For others, use standard backend (wrappers)
     return get_backend(backend_name)
+
+
+def _backend_name(backend_name: Optional[str] = None) -> str:
+    """The name ``get_backend(backend_name)`` builds and caches a backend under."""
+    if backend_name is not None:
+        return backend_name
+    from django_smart_ratelimit.config import get_settings
+
+    settings = get_settings()
+    return "multi" if settings.multi_backends else settings.backend_class
+
+
+def _get_cached_backend(backend_name: Optional[str] = None) -> Optional[BaseBackend]:
+    """The backend ``get_backend`` has already built, or ``None``.
+
+    Never builds one, so it does no I/O: async callers use it to skip a thread
+    hop once the backend exists.
+    """
+    return _backend_instances.get(_backend_name(backend_name))
 
 
 def clear_backend_cache() -> None:

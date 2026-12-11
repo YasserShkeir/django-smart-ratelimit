@@ -23,6 +23,7 @@ nav:
       - Algorithms: algorithms.md
       - Decorator: decorator.md
       - DRF: drf.md
+      - django-modern-rest: dmr.md
       - Utilities: utilities.md
       - Error Handling: error_handling.md
       - Observability: observability.md

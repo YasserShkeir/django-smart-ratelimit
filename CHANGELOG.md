@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `django_smart_ratelimit.integrations.dmr`: `SmartSyncThrottle` and
+  `SmartAsyncThrottle`, throttles for
+  [django-modern-rest](https://github.com/wemake-services/django-modern-rest)
+  (dmr) controllers that count with this library's backends and algorithms
+  (#150). They keep dmr's cache keys, response headers and 429 response.
+  Install with `pip install "django-smart-ratelimit[dmr]"` (Python 3.11+,
+  Django 5.0+, django-modern-rest 0.17+).
+
 ## [4.13.1] - 2026-12-11
 
 ### Fixed
