@@ -19,6 +19,7 @@ import hashlib
 import logging
 import math
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Tuple, Type, Union
 
 from asgiref.sync import sync_to_async
@@ -113,14 +114,18 @@ _REPLACEABLE = frozenset(
 )
 
 
+def _has_native_bucket(backend_cls: Type[BaseBackend], algorithm: str) -> bool:
+    """Whether a backend class runs a bucket algorithm itself, atomically."""
+    native = _BUCKETS[algorithm][1]
+    return getattr(backend_cls, native, None) is not getattr(BaseBackend, native, None)
+
+
 def _runs_bucket(backend_cls: Type[BaseBackend], algorithm: str) -> bool:
     """Whether a backend class can run a bucket algorithm."""
-    native = _BUCKETS[algorithm][1]
-    if getattr(backend_cls, native, None) is not getattr(BaseBackend, native, None):
-        return True
     # Without a native method the algorithm keeps its state with get()/set().
-    return backend_cls.get is not BaseBackend.get and (
-        backend_cls.set is not BaseBackend.set
+    return _has_native_bucket(backend_cls, algorithm) or (
+        backend_cls.get is not BaseBackend.get
+        and backend_cls.set is not BaseBackend.set
     )
 
 
@@ -298,6 +303,17 @@ class _SmartThrottle:
             return self.duration_in_seconds
         return self._seconds(reset_at - time.time(), cap=self.duration_in_seconds)
 
+    def _bucket_guard(self, backend: BaseBackend, lock: Any) -> Any:
+        """Return dmr's per-endpoint lock when the bucket is not atomic.
+
+        Without a native method the algorithm reads the bucket with get() and
+        writes it back with set(); the lock keeps two requests of one process
+        from interleaving there, as it does for dmr's Django cache backend.
+        """
+        if _has_native_bucket(type(backend), str(self.algorithm)):
+            return nullcontext()
+        return lock
+
     def _bucket_check(self, backend: BaseBackend, key: str) -> Tuple[bool, int, int]:
         """Run the bucket algorithm: ``(allowed, remaining, retry_after)``."""
         _, _, cost_arg, remaining_field, wait_field, _ = _BUCKETS[str(self.algorithm)]
@@ -422,8 +438,8 @@ class SmartSyncThrottle(_SmartThrottle, SyncThrottle):
     ) -> None:
         """Count this request; raise ``TooManyRequestsError`` over the limit.
 
-        dmr's in-process ``lock`` is not taken: the backends count atomically
-        themselves, as dmr's own Redis backend does.
+        dmr's in-process ``lock`` is taken only for a bucket the backend does
+        not run atomically itself (see ``_bucket_guard``).
         """
         key = self._key(endpoint, controller)
         if key is None:
@@ -432,10 +448,11 @@ class SmartSyncThrottle(_SmartThrottle, SyncThrottle):
         backend: Optional[BaseBackend] = None
         try:
             backend = self._get_backend()
-            if self._bucket is not None:
-                decision = self._bucket_check(backend, key)
-            else:
+            if self._bucket is None:
                 decision = self._window_check(backend, key)
+            else:
+                with self._bucket_guard(backend, lock):
+                    decision = self._bucket_check(backend, key)
         except Exception as error:
             self._backend_failed(backend, endpoint, controller, error)
             return
@@ -482,7 +499,8 @@ class SmartAsyncThrottle(_SmartThrottle, AsyncThrottle):
         try:
             backend = await self._aget_backend()
             if self._bucket is not None:
-                decision = await sync_to_async(self._bucket_check)(backend, key)
+                async with self._bucket_guard(backend, lock):
+                    decision = await sync_to_async(self._bucket_check)(backend, key)
             elif _has_native_ahit(backend):
                 hit = await backend.ahit(
                     key, self.duration_in_seconds, self.max_requests, self.cost

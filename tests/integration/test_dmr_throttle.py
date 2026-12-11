@@ -517,3 +517,62 @@ def test_async_window_check_is_one_thread_hop():
     with patch.object(smart_dmr, "sync_to_async", counting):
         assert codes(acall(view, 1)) == [429]
     assert hops == ["_window_check"]
+
+
+class RecordingLock:
+    """Stands in for dmr's per-endpoint lock and counts how often it is taken."""
+
+    def __init__(self):
+        self.taken = 0
+
+    def __enter__(self):
+        self.taken += 1
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class GenericBucketMemory(MemoryBackend):
+    """A memory backend whose leaky bucket goes through get()/set()."""
+
+    def get(self, key):
+        # MemoryBackend.get() returned its entry wrapper before 4.13.1.
+        entry = super().get(key)
+        if isinstance(entry, dict) and "expires_at" in entry:
+            return entry["value"]
+        return entry
+
+
+@pytest.mark.parametrize(
+    "backend_cls, algorithm, locked",
+    [
+        (GenericBucketMemory, "leaky_bucket", True),
+        (MemoryBackend, "token_bucket", False),  # native, atomic in the backend
+        (MemoryBackend, None, False),  # window: hit() is atomic
+    ],
+)
+def test_dmr_lock_is_taken_only_for_a_non_atomic_bucket(backend_cls, algorithm, locked):
+    class Items(Controller[MsgspecSerializer]):
+        throttling = (
+            SmartSyncThrottle(
+                2, Rate.minute, algorithm=algorithm, backend=backend_cls()
+            ),
+        )
+
+        def get(self) -> str:
+            return "ok"
+
+    lock = RecordingLock()
+    Items.api_endpoints["GET"]._sync_lock = lock
+    assert codes(call(Items.as_view(), 3)) == [200, 200, 429]
+    assert lock.taken == (3 if locked else 0)
+
+
+def test_async_dmr_lock_is_taken_for_a_non_atomic_bucket():
+    throttle = SmartAsyncThrottle(
+        2, Rate.minute, algorithm="leaky_bucket", backend=GenericBucketMemory()
+    )
+    view = async_controller(throttle)
+    with patch.object(throttle, "_bucket_guard", wraps=throttle._bucket_guard) as guard:
+        assert codes(acall(view, 3)) == [200, 200, 429]
+    assert guard.call_count == 3

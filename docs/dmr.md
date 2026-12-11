@@ -125,7 +125,7 @@ algorithms need a backend that can store a bucket:
 | `memory` | yes | yes | yes |
 | `redis`, `redis_cluster` | yes | yes | yes |
 | `database` | yes | yes | yes |
-| `async_redis` | yes | no | no |
+| `async_redis` (for `SmartAsyncThrottle`) | yes | no | no |
 | `mongodb` | yes | no | no |
 | `memcached` | yes | no | no |
 | `multi` | yes | no | no |
@@ -133,6 +133,10 @@ algorithms need a backend that can store a bucket:
 A throttle with a bucket algorithm on a backend that cannot run it raises
 `ImproperlyConfigured` when dmr builds the controller, at startup, instead of
 failing on every request.
+
+`async_redis` is awaited directly by `SmartAsyncThrottle`, with no worker
+thread. That backend cannot read a counter back, so with it `report_usage`
+returns nothing and a 429's `Retry-After` is the whole window.
 
 ## What a 429 looks like
 
@@ -192,9 +196,12 @@ functions, not to dmr's cache keys.
 native async `ahit` (the async Redis backend) and runs anything else, including
 building the backend the first time, in one worker thread per request.
 
-dmr passes its throttles an in-process lock for its non-atomic Django cache
-backend. These throttles do not take it: the backends count atomically
-themselves, as dmr's own Redis backend does.
+dmr passes its throttles an in-process, per-endpoint lock for its non-atomic
+Django cache backend. These throttles take it in one case only: a bucket
+algorithm on a backend that does not run it natively (the leaky bucket on
+`memory`), where the bucket is read and written back in two steps. Windows, and
+buckets on Redis and the database, are counted atomically by the backend, across
+processes.
 
 ## Not supported yet
 
