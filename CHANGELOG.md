@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.14.0] - 2026-12-11
+
 ### Added
 
 - `django_smart_ratelimit.integrations.dmr`: `SmartSyncThrottle` and
