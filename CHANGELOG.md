@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a unicode username. pymemcache rejects such keys, so each request was
   a 429, or was never limited with `RATELIMIT_FAIL_OPEN`. They are now hashed,
   like keys that are too long.
+- At `RATELIMIT_MEMORY_MAX_KEYS`, the memory backend could evict a live counter
+  while an expired one was still stored (expired entries were swept a cleanup
+  interval at a time). Expired entries now go first, and evicting live ones,
+  whose counts restart, logs a warning at most once per cleanup interval.
 
 ### Security
 

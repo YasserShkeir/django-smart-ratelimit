@@ -148,6 +148,57 @@ class MemoryBackendTest(BaseBackendTestCase):
             self.assertEqual(final_count, 0)
 
 
+class MemoryBackendEvictionTest(unittest.TestCase):
+    """At max_keys, expired counters go first; evicting live ones is logged."""
+
+    def _make_backend(self):
+        return MemoryBackend(
+            max_keys=2, cleanup_interval=300, enable_background_cleanup=False
+        )
+
+    def test_expired_entry_goes_before_a_live_one(self):
+        """An expired counter is dropped before a live one.
+
+        The LRU eviction dropped a live counter while an expired one, not yet
+        swept (its partition had not ended), stayed.
+        """
+        backend = self._make_backend()
+        clock = "django_smart_ratelimit.backends.memory.get_current_timestamp"
+        try:
+            with patch(clock, return_value=1000.0):
+                backend.incr("live", 600)
+            with patch(clock, return_value=1005.0):
+                backend.incr("short", 10)  # expires at 1015
+            with patch(clock, return_value=1020.0):
+                backend.incr("new", 600)
+                self.assertEqual(backend.get_count("live", 600), 1)
+                self.assertEqual(backend.get_count("new", 600), 1)
+        finally:
+            backend.shutdown()
+
+    def test_evicting_live_entries_is_logged_once_per_interval(self):
+        backend = self._make_backend()
+        clock = "django_smart_ratelimit.backends.memory.get_current_timestamp"
+        logger_name = "django_smart_ratelimit.backends.utils"
+        try:
+            with patch(clock, return_value=1000.0):
+                backend.incr("a", 600)
+                backend.incr("b", 600)
+                with self.assertLogs(logger_name, "WARNING") as logs:
+                    backend.incr("c", 600)
+                    backend.incr("d", 600)
+            warnings = [m for m in logs.output if "evicted" in m]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("evicted 1 live", warnings[0])
+            with patch(clock, return_value=1301.0):
+                with self.assertLogs(logger_name, "WARNING") as logs:
+                    backend.incr("e", 600)
+            # The eviction held back from the first interval is counted too.
+            self.assertIn("evicted 2 live", logs.output[-1])
+        finally:
+            backend.shutdown()
+
+
 class MemoryBackendTokenBucketExpiryTest(unittest.TestCase):
     """Tests for time-based expiry of idle token buckets."""
 
