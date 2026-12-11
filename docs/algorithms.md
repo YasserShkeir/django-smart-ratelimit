@@ -117,6 +117,15 @@ def hourly_limited_api(request):
 - Lower memory and computational overhead
 - May allow bursts at window edges (up to 2x rate if timed correctly)
 
+The backend counts every view with one window algorithm. `RATELIMIT_ALGORITHM`
+sets it for the memory and Redis backends. The database backend uses
+`fixed_window` unless `RATELIMIT_BACKEND_CONFIG = {"algorithm": ...}` says
+otherwise, MongoDB reads `RATELIMIT_MONGODB["algorithm"]` (default
+`sliding_window`), and Memcached always uses `fixed_window`. Until 5.0,
+`algorithm='fixed_window'` or `'sliding_window'` on a view takes effect only
+when it matches the backend's; otherwise the backend's is used and a warning is
+logged once.
+
 ## Leaky Bucket Algorithm
 
 The leaky bucket algorithm enforces a constant drain rate, smoothing bursts into a

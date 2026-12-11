@@ -22,7 +22,7 @@ semaphore support (Redis or memory); other backends raise at call time.
 import functools
 import logging
 import uuid
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Tuple, Union
 
 from asgiref.sync import iscoroutinefunction, sync_to_async
 
@@ -85,14 +85,20 @@ def concurrency_limit(
                 if request is None:
                     return await func(*args, **kwargs)
 
-                limit_key = _resolve_concurrency_key(key, request, args, kwargs)
                 backend_instance: Any = get_backend(backend)
                 _require_semaphore_backend(backend_instance)
                 member = uuid.uuid4().hex
 
-                acquired = await sync_to_async(backend_instance.concurrency_acquire)(
-                    limit_key, max_concurrent, ttl, member
-                )
+                # The key resolves in the acquire's worker thread: a user key
+                # (the lazy request.user) may query the ORM, which Django
+                # forbids on the event loop.
+                def _acquire() -> Tuple[str, bool]:
+                    limit_key = _resolve_concurrency_key(key, request, args, kwargs)
+                    return limit_key, backend_instance.concurrency_acquire(
+                        limit_key, max_concurrent, ttl, member
+                    )
+
+                limit_key, acquired = await sync_to_async(_acquire)()
                 if not acquired and block:
                     return _create_rate_limit_response(
                         _OVER_CAPACITY_MESSAGE,

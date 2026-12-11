@@ -102,6 +102,45 @@ class SmartRateLimitThrottleTestCase(APITestCase):
             with pytest.raises(ImportError, match="django-rest-framework"):
                 SmartRateLimitThrottle()
 
+    def test_rates_drf_accepts_are_enforced(self):
+        """DRF reads only a period's first letter ("3/days", "3/minutes").
+
+        parse_rate rejected those, and the throttle treated the rate as missing
+        and let every request through.
+        """
+        from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+        for i, rate in enumerate(("3/days", "3/minutes", "3/mins", "3/hr", "3/s")):
+
+            class Throttle(SmartRateLimitThrottle):
+                pass
+
+            Throttle.rate = rate
+            throttle = Throttle()
+            request = self.factory.get("/", REMOTE_ADDR=f"198.51.100.{i}")
+            allowed = [throttle.allow_request(request, Mock()) for _ in range(4)]
+            assert allowed == [True, True, True, False], rate
+
+    def test_leaky_bucket_throttle_on_the_memory_backend(self):
+        """algorithm="leaky_bucket" on the memory backend limits as configured.
+
+        Its generic path read MemoryBackend.get()'s internal entry dict and
+        raised on every request after the first, which the throttle treated
+        as a backend error: every request was then denied (or, with
+        fail-open, allowed).
+        """
+        from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+        class LeakyThrottle(SmartRateLimitThrottle):
+            rate = "3/m"
+            algorithm = "leaky_bucket"
+            algorithm_config = {"leak_rate": 0}
+
+        throttle = LeakyThrottle()
+        request = self.factory.get("/", REMOTE_ADDR="198.51.100.77")
+        allowed = [throttle.allow_request(request, Mock()) for _ in range(4)]
+        assert allowed == [True, True, True, False]
+
     def test_custom_key_func(self):
         """Test throttle with custom key_func."""
         from django_smart_ratelimit.integrations.drf import (

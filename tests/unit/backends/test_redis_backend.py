@@ -108,6 +108,20 @@ class RedisBackendTests(TestCase):
         self.assertIn("last_refill", info)
 
 
+@unittest.skipUnless(REDIS_AVAILABLE, "redis package not installed")
+class AsyncRedisBackendSettingsTests(TestCase):
+    """Settings the async Redis backend reads at construction."""
+
+    def test_fail_open_follows_the_global_setting(self):
+        """RATELIMIT_FAIL_OPEN reaches the async backend (it always failed closed)."""
+        from django_smart_ratelimit.backends.redis_backend import AsyncRedisBackend
+
+        with override_settings(RATELIMIT_FAIL_OPEN=True):
+            self.assertTrue(AsyncRedisBackend().fail_open)
+            self.assertFalse(AsyncRedisBackend(fail_open=False).fail_open)
+        self.assertFalse(AsyncRedisBackend().fail_open)
+
+
 class RedisBackendScriptTests(TestCase):
     """Tests for Redis Lua scripts."""
 

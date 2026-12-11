@@ -33,6 +33,7 @@ from .performance import get_metrics
 from .pipeline import (
     POLICY_ALLOW,
     POLICY_DENY,
+    ResolvedLimit,
     apply_policy_lists,
     handle_shadow_decision,
     resolve_effective_rate,
@@ -211,6 +212,55 @@ def _sliding_window_exit(
     return None
 
 
+def _backend_window_algorithm(backend_instance: Any) -> Optional[str]:
+    """The window algorithm ``backend_instance`` counts with, if it says.
+
+    Backends are inconsistent about the attribute name: memory and database use
+    ``_algorithm``, redis uses ``algorithm``, mongodb keeps it in
+    ``config['algorithm']``.
+    """
+    return (
+        getattr(backend_instance, "_algorithm", None)
+        or getattr(backend_instance, "algorithm", None)
+        or (getattr(backend_instance, "config", None) or {}).get("algorithm")
+    )
+
+
+_WINDOW_ALGORITHMS = ("sliding_window", "fixed_window")
+
+
+def _window_algorithm_check(view: Callable, algorithm: str) -> Callable[[Any], None]:
+    """Return a check that warns, once per backend, about an unused algorithm.
+
+    A backend counts every view with its own window algorithm, so ``view``'s
+    ``algorithm`` applies from 5.0 only. (Writing it onto the shared backend,
+    as before, switched every view's algorithm on MongoDB.)
+    """
+    last_checked: Optional[Any] = None
+
+    def check(backend_instance: Any) -> None:
+        nonlocal last_checked
+        if backend_instance is last_checked:
+            return
+        last_checked = backend_instance
+        used = _backend_window_algorithm(backend_instance)
+        if used in _WINDOW_ALGORITHMS and used != algorithm:
+            logger.warning(
+                "%s asks for algorithm=%s, but %s counts every view with %s; "
+                "a per-view window algorithm is honoured from 5.0. Set the "
+                "backend's own algorithm instead: RATELIMIT_ALGORITHM for "
+                "memory and Redis, the 'algorithm' option in "
+                "RATELIMIT_BACKEND_CONFIG for the database backend, or in "
+                "RATELIMIT_MONGODB for MongoDB.",
+                getattr(view, "__qualname__", view),
+                algorithm,
+                type(backend_instance).__name__,
+                used,
+            )
+
+    return check
+
+
 def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
     """Get reset time from backend with fallback."""
     # Get alignment setting
@@ -226,14 +276,7 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
         if hasattr(backend_instance, "get_stable_reset_time"):
             return backend_instance.get_stable_reset_time(limit_key, period)
 
-        # Resolve the backend's algorithm robustly: backends are inconsistent
-        # about the attribute name (memory/database use ``_algorithm``, redis
-        # uses ``algorithm``, mongodb keeps it in ``config['algorithm']``).
-        backend_algo = (
-            getattr(backend_instance, "_algorithm", None)
-            or getattr(backend_instance, "algorithm", None)
-            or (getattr(backend_instance, "config", None) or {}).get("algorithm")
-        )
+        backend_algo = _backend_window_algorithm(backend_instance)
 
         # Sliding window: capacity frees up when the oldest recorded request
         # leaves the window. The next clock boundary used here before could
@@ -358,7 +401,11 @@ def _invoke_global_response_handler(
 
 
 def _resolution_needs_thread(
-    key: Any, rate: Any, cost: Any, adaptive: Any, settings_obj: Any
+    key: Any,
+    rate: Any = None,
+    cost: Any = None,
+    adaptive: Any = None,
+    settings_obj: Any = None,
 ) -> bool:
     """Whether resolving the limit on an async view may block or query the ORM.
 
@@ -542,6 +589,11 @@ def rate_limit(
 
         _allow_list = parse_ip_list(allow_list) if allow_list is not None else None
         _deny_list = parse_ip_list(deny_list) if deny_list is not None else None
+        check_window_algorithm = (
+            _window_algorithm_check(func, algorithm)
+            if algorithm in _WINDOW_ALGORITHMS
+            else None
+        )
 
         if iscoroutinefunction(func):
 
@@ -610,8 +662,8 @@ def rate_limit(
                     _backend = _settings.backend_class
 
                 backend_instance = get_backend(_backend)
-                if algorithm and hasattr(backend_instance, "config"):
-                    backend_instance.config["algorithm"] = algorithm
+                if check_window_algorithm is not None:
+                    check_window_algorithm(backend_instance)
 
                 # Resolve key + rate + cost + adaptive in one place (v3 pipeline),
                 # then per-user tiers/overrides (no-op unless
@@ -853,8 +905,8 @@ def rate_limit(
                     _backend = _settings.backend_class
 
                 backend_instance = get_backend(_backend)
-                if algorithm and hasattr(backend_instance, "config"):
-                    backend_instance.config["algorithm"] = algorithm
+                if check_window_algorithm is not None:
+                    check_window_algorithm(backend_instance)
 
                 # Resolve key, rate, cost, adaptive via the v3 pipeline.
                 _eff_rate = _rate(_request) if callable(_rate) else _rate
@@ -1500,8 +1552,18 @@ def aratelimit(
     """
 
     def decorator(func: Callable) -> Callable:
+        from .config import get_settings
+
+        # A user key (the lazy request.user) or a callable may query the ORM,
+        # which Django forbids on the event loop: those resolve in a thread.
+        resolve_in_thread = _resolution_needs_thread(key, rate)
+
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            current = get_settings()
+            if not current.enabled:
+                return await func(*args, **kwargs)
+
             request = _get_request_from_args(*args, **kwargs)
             if not request:
                 return await func(*args, **kwargs)
@@ -1512,22 +1574,27 @@ def aratelimit(
                 if request.method not in methods:
                     return await func(*args, **kwargs)
 
-            # Resolve rate
-            rate_str = rate
-            if rate_str is None:
-                from .config import get_settings
-
-                rate_str = get_settings().default_limit
-
+            rate_str = rate if rate is not None else current.default_limit
             backend_instance = get_async_backend(backend)
 
-            # Generate key and parse rate
-            try:
-                limit_key = generate_key(key, request, *args, **kwargs)
-                limit, period = parse_rate(rate_str)
-            except Exception as e:
-                logger.warning(f"Async rate limit config error: {e}")
-                return await func(*args, **kwargs)
+            # A key or rate that cannot be resolved raises; it used to serve
+            # the request with no limit. An empty key is still accepted here
+            # (every such request shares one counter), as before 4.13.1.
+            def _resolve() -> ResolvedLimit:
+                return resolve_effective_rate(
+                    key=key,
+                    rate=rate_str,
+                    request=request,
+                    args=args,
+                    kwargs=kwargs,
+                    validate_key=False,
+                )
+
+            if resolve_in_thread:
+                resolved = await sync_to_async(_resolve)()
+            else:
+                resolved = _resolve()
+            limit_key, limit, period = resolved.key, resolved.limit, resolved.period
 
             # Async check
             remaining = 0

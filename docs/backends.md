@@ -186,6 +186,12 @@ RATELIMIT_MEMORY_MAX_KEYS = 10000        # default
 RATELIMIT_MEMORY_CLEANUP_INTERVAL = 300  # seconds, default
 ```
 
+At `RATELIMIT_MEMORY_MAX_KEYS`, expired entries are dropped first, then the
+least recently used ones. Dropping an entry that is still counting restarts
+its count, so a client that creates many keys (for example one per username it
+tries) can reset its own; the backend logs a warning, at most once per cleanup
+interval, when that happens. Size the limit above your number of active keys.
+
 ### Multi Backend
 
 **Alias**: `multi` &nbsp; **Class**: `django_smart_ratelimit.backends.multi.MultiBackend`
@@ -205,6 +211,9 @@ RATELIMIT_MULTI_BACKENDS = [
 ]
 RATELIMIT_MULTI_BACKEND_STRATEGY = "first_healthy"  # default
 ```
+
+A child that fails hands the request to the next one. `RATELIMIT_FAIL_OPEN`
+applies only once every child has failed.
 
 ## Backend Names as Enums
 

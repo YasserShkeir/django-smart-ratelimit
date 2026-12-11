@@ -1286,6 +1286,12 @@ class AsyncRedisBackend(BaseBackend):
 
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the async Redis backend."""
+        from django_smart_ratelimit.config import get_settings
+
+        _settings = get_settings()
+        # Like the sync backend, fall back to RATELIMIT_FAIL_OPEN.
+        if kwargs.get("fail_open") is None:
+            kwargs["fail_open"] = _settings.fail_open
         super().__init__(**kwargs)
         import threading
 
@@ -1295,12 +1301,8 @@ class AsyncRedisBackend(BaseBackend):
         if redis is None:
             raise ImproperlyConfigured("redis-py is required for AsyncRedisBackend")
 
-        redis_config = kwargs.get("redis_config", {})
         # Load from settings if not provided (similar to RedisBackend)
-        if not redis_config:
-            from django_smart_ratelimit.config import get_settings
-
-            redis_config = getattr(get_settings(), "redis_config", {}) or {}
+        redis_config = kwargs.get("redis_config") or _settings.redis_config or {}
 
         self.config = {
             "host": "localhost",
@@ -1323,9 +1325,6 @@ class AsyncRedisBackend(BaseBackend):
         # RATELIMIT_ALGORITHM, so sync and async endpoints wrote to different
         # keyspaces (a client alternating between them got ~2x the limit) and
         # could enforce different algorithms under a single setting.
-        from django_smart_ratelimit.config import get_settings as _get_settings
-
-        _settings = _get_settings()
         self.key_prefix = kwargs.get("key_prefix") or _settings.key_prefix
         self.algorithm = kwargs.get("algorithm") or _settings.default_algorithm
 

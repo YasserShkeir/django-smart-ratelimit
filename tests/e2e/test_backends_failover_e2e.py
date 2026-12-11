@@ -37,6 +37,8 @@ from django_smart_ratelimit.decorator import rate_limit
 
 from .conftest import (  # noqa: F401  (real_backend is a pytest fixture)
     MEMORY,
+    MONGO_HOST,
+    MONGO_PORT,
     MONGODB,
     REDIS,
     REDIS_CFG,
@@ -528,12 +530,12 @@ def test_mongodb_fixed_window_enforces_with_any_alignment(align):
     """
     from pymongo import MongoClient
 
-    MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+    MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")
     with override_settings(
         RATELIMIT_BACKEND=MONGODB,
         RATELIMIT_MONGODB={
-            "host": "localhost",
-            "port": 27017,
+            "host": MONGO_HOST,
+            "port": MONGO_PORT,
             "database": "ratelimit",
             "algorithm": "fixed_window",
         },
@@ -548,7 +550,36 @@ def test_mongodb_fixed_window_enforces_with_any_alignment(align):
             assert counts == [1, 2, 3, 4, 5]
         finally:
             clear_backend_cache()
-            MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+            MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")
+
+
+# ---------------------------------------------------------------------------
+# MongoDB: one view's algorithm= does not switch every other view
+# ---------------------------------------------------------------------------
+
+
+@skip_without_mongo
+def test_mongodb_view_algorithm_does_not_leak_to_other_views():
+    """A view's ``algorithm=`` used to be written into the shared backend.
+
+    MongoDB reads its algorithm from that config on every call, so requests to
+    a ``fixed_window`` view and a ``token_bucket`` view flipped a 3/m view
+    between two collections, and it let 6 requests through.
+    """
+    login = rate_limit(key="mongo-login", rate="3/m")(_ok_view)
+    export = rate_limit(key="mongo-export", rate="100/h", algorithm="fixed_window")(
+        _ok_view
+    )
+    search = rate_limit(key="mongo-search", rate="100/h", algorithm="token_bucket")(
+        _ok_view
+    )
+    with use_backend("mongodb"):
+        codes = []
+        for i in range(8):
+            exhaust(export if i % 2 == 0 else search, 1)
+            codes.extend(exhaust(login, 1))
+        assert codes == [200, 200, 200, 429, 429, 429, 429, 429]
+        assert get_backend().config["algorithm"] == "sliding_window"
 
 
 # ---------------------------------------------------------------------------
@@ -666,7 +697,7 @@ def test_mongodb_backend_honors_uri():
     with override_settings(
         RATELIMIT_BACKEND="django_smart_ratelimit.backends.mongodb.MongoDBBackend",
         RATELIMIT_MONGODB={
-            "uri": "mongodb://localhost:27017",
+            "uri": f"mongodb://{MONGO_HOST}:{MONGO_PORT}",
             "database": "ratelimit",
             "algorithm": "fixed_window",
         },
@@ -750,7 +781,11 @@ def test_multi_backend_fails_over_to_a_second_live_store():
             {
                 "name": "mongo",
                 "backend": MONGODB,
-                "config": {"host": "localhost", "port": 27017, "database": "ratelimit"},
+                "config": {
+                    "host": MONGO_HOST,
+                    "port": MONGO_PORT,
+                    "database": "ratelimit",
+                },
             },
         ],
         RATELIMIT_MULTI_BACKEND_STRATEGY="first_healthy",
@@ -759,7 +794,7 @@ def test_multi_backend_fails_over_to_a_second_live_store():
     ):
         from pymongo import MongoClient
 
-        MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+        MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")
         clear_backend_cache()
         try:
             backend = get_backend()
@@ -768,7 +803,7 @@ def test_multi_backend_fails_over_to_a_second_live_store():
             assert counts == [1, 2, 3]
         finally:
             clear_backend_cache()
-            MongoClient(host="localhost", port=27017).drop_database("ratelimit")
+            MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")
 
 
 # ---------------------------------------------------------------------------
@@ -886,8 +921,6 @@ def test_mongodb_backend_down_at_startup_reconnects():
     from unittest import mock
 
     from django_smart_ratelimit.backends import mongodb as mongodb_module
-
-    from .conftest import MONGO_HOST, MONGO_PORT
 
     cfg = {"host": MONGO_HOST, "port": MONGO_PORT, "database": "ratelimit"}
     with override_settings(RATELIMIT_MONGODB=cfg, RATELIMIT_FAIL_OPEN=True):

@@ -189,6 +189,27 @@ class TestLeakyBucketAlgorithmGenericImplementation:
         assert metadata["bucket_level"] == 1  # 0 + 1 (request), not negative
 
 
+class TestLeakyBucketAlgorithmOnMemoryBackend:
+    """The generic path against the real memory backend's get/set."""
+
+    def test_generic_path_on_the_memory_backend(self):
+        """The generic path works on the memory backend.
+
+        MemoryBackend.get() returned its internal entry dict, so the second
+        call raised TypeError (json.loads on a dict).
+        """
+        from django_smart_ratelimit import MemoryBackend
+
+        backend = MemoryBackend(enable_background_cleanup=False)
+        try:
+            algorithm = LeakyBucketAlgorithm({"leak_rate": 0})
+            allowed = [algorithm.is_allowed(backend, "k", 3, 60)[0] for _ in range(4)]
+            assert allowed == [True, True, True, False]
+            assert algorithm.get_info(backend, "k", 3, 60)["bucket_level"] == 3
+        finally:
+            backend.shutdown()
+
+
 class TestLeakyBucketAlgorithmEdgeCases:
     """Edge case tests for LeakyBucketAlgorithm."""
 

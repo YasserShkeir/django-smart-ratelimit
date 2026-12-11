@@ -14,11 +14,12 @@ import pytest
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
-from django.test import RequestFactory
+from django.test import AsyncRequestFactory, RequestFactory
 
 from django_smart_ratelimit import concurrency_limit
 from django_smart_ratelimit.backends import clear_backend_cache, get_backend
 from django_smart_ratelimit.backends.memory import MemoryBackend
+from tests.utils import lazy_db_user
 
 
 def _redis_backend():
@@ -189,3 +190,24 @@ def test_decorator_over_redis():
     finally:
         release.set()
         clear_backend_cache()
+
+
+@pytest.mark.asyncio
+async def test_async_decorator_user_key_resolves_off_the_event_loop():
+    """A user key on an async view resolves in the acquire's worker thread.
+
+    It was resolved on the event loop, so a user (or session) loaded from the
+    database raised SynchronousOnlyOperation: a 500 for every signed-in user.
+    """
+    backend = get_backend("memory")
+
+    @concurrency_limit(key="user", max_concurrent=1, backend="memory")
+    async def view(_request):
+        # The slot is held, under the user's key, while the view runs.
+        assert backend._concurrency["concurrency:user:7"]
+        return HttpResponse("ok")
+
+    request = AsyncRequestFactory().get("/")
+    request.user = lazy_db_user()
+    assert (await view(request)).status_code == 200
+    assert "concurrency:user:7" not in backend._concurrency

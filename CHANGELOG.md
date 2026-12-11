@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The database and Memcached backends' `fail_open=False` was read as "use
+  `RATELIMIT_FAIL_OPEN`", so it could not turn fail-open off for one backend.
+  It now overrides the setting, as on the other backends.
+- `@aratelimit` ignored `RATELIMIT_ENABLE`, so turning rate limiting off left
+  its views limited. It now honours the setting, like `@rate_limit`.
+- The async Redis backend (used by `@aratelimit` when `RATELIMIT_BACKEND` is
+  `redis`) ignored `RATELIMIT_FAIL_OPEN` and always failed closed: while Redis
+  was down, every `@aratelimit` request got a 429 even with fail-open on. It
+  now follows the setting, like the sync Redis backend.
+- **A view's `algorithm=` changed the algorithm of every view on MongoDB.**
+  The decorator wrote it into the shared, cached backend's config, which the
+  MongoDB backend reads on every call: after one request to a view with
+  `algorithm="fixed_window"` (or `"token_bucket"`), every view and the
+  middleware switched collections, so a view's count was split in two and it
+  let through up to twice its limit. The decorator no longer touches the
+  backend. The other backends never read that config, so
+  `sliding_window` / `fixed_window` per view were already ignored there: the
+  backend counts every view with its own window algorithm. A view that asks
+  for a different one now logs a warning once; a per-view window algorithm
+  comes in 5.0. On MongoDB, if your views asked for `fixed_window` and relied
+  on that write, set `RATELIMIT_MONGODB = {..., "algorithm": "fixed_window"}`
+  to keep it; otherwise they are counted in sliding windows from this release
+  (their current counts start again once).
+- **DRF throttles let every request through for rates DRF accepts, such as
+  `"100/days"` or `"10/minutes"`.** DRF reads only the first letter of the
+  period; the throttles rejected those strings, took the rate as missing and
+  allowed the request (with a warning in the log). They now read the period
+  as DRF does.
+- **The Memcached backend failed every request on a key that is not ASCII**,
+  such as a `header:` or `get:` key whose value has an accent, or a key built
+  from a unicode username. pymemcache rejects such keys, so each request was
+  a 429, or was never limited with `RATELIMIT_FAIL_OPEN`. They are now hashed,
+  like keys that are too long.
+- At `RATELIMIT_MEMORY_MAX_KEYS`, the memory backend could evict a live counter
+  while an expired one was still stored (expired entries were swept a cleanup
+  interval at a time). Expired entries now go first, and evicting live ones,
+  whose counts restart, logs a warning at most once per cleanup interval.
+- **`MemoryBackend.get()` returned its internal `{"value", "expires_at"}`
+  entry instead of the stored value**, and ignored the expiry. The generic
+  leaky bucket, which the DRF throttles use with `algorithm = "leaky_bucket"`
+  on the memory backend, then raised on every request after the first: every
+  request was denied (or, with `RATELIMIT_FAIL_OPEN`, allowed). `get()` now
+  returns the value, or `None` once it has expired. (`@rate_limit` never used
+  that path on the memory backend: it logs a warning and counts in windows.)
+
+### Security
+
+- **`@aratelimit` did not limit requests whose key needs the database.** It
+  resolved the key on the event loop, so a `user` or `user_or_ip` key (or a key
+  callable) raised `SynchronousOnlyOperation` whenever the request's session or
+  user loads from the database, and `@aratelimit` then served the request with
+  no limit. Any client could skip the limit by sending a session cookie, even
+  an invalid one. The key now resolves in a worker thread when it may query
+  the database, and a key function that raises, or a rate that cannot be
+  parsed, now raises instead of serving the request unlimited, as with
+  `@rate_limit` (to exempt some requests, use `@rate_limit` with `skip_if`,
+  which works on async views too). On async views, `@concurrency_limit` and `@quota` had
+  the same problem and returned a 500 for such requests; their keys (and a
+  quota's `cost` callable) now resolve in the worker thread they already used.
+- **The multi backend stopped limiting during an outage when
+  `RATELIMIT_FAIL_OPEN` was on.** Its children were built failing open, so a
+  child whose server was down answered "allowed" instead of raising: the next
+  child never took over, the dead one stayed marked healthy, and no request was
+  limited until the server came back. Children now report their errors to the
+  multi backend, which fails over and applies `RATELIMIT_FAIL_OPEN` only once
+  every child has failed.
+
 ## [4.13.0] - 2026-11-29
 
 ### Added

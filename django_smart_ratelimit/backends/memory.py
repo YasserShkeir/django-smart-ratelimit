@@ -155,6 +155,10 @@ class MemoryBackend(BaseBackend):
 
         # Cleanup tracking
         self._last_cleanup = get_current_timestamp()
+        self._last_expiry_sweep = 0.0
+        # Live entries evicted to stay under max_keys since the last warning.
+        self._live_evictions = 0
+        self._last_eviction_warning = 0.0
 
         # Background cleanup thread
         self._shutdown_event = threading.Event()
@@ -726,9 +730,15 @@ class MemoryBackend(BaseBackend):
     # Generic storage methods for algorithm implementations
 
     def get(self, key: str) -> Any:
-        """Get value for a key."""
+        """Get the value stored under ``key``; None if absent or expired."""
         with self._lock:
-            return self._storage.get(key)
+            entry = self._storage.get(key)
+        if entry is None or (
+            entry["expires_at"] is not None
+            and entry["expires_at"] <= get_current_timestamp()
+        ):
+            return None
+        return entry["value"]
 
     def set(self, key: str, value: Any, expiration: Optional[int] = None) -> bool:
         """Set value for a key with optional expiration."""
@@ -844,6 +854,18 @@ class MemoryBackend(BaseBackend):
         # Since we use OrderedDict, we can efficiently pop the oldest items
         total_keys = len(self._data) + len(self._token_buckets) + len(self._storage)
 
+        if total_keys > self._max_keys and now - self._last_expiry_sweep >= 1:
+            # Expired counters in the current partition go before any live
+            # one (the sweep above drops only partitions that have ended).
+            # At most once a second: it scans the partition.
+            self._last_expiry_sweep = now
+            for key in list(self._partitions.get(current_partition, ())):
+                if self._data[key][0] <= now:
+                    del self._data[key]
+                    self._remove_from_partition(key)
+            total_keys = len(self._data) + len(self._token_buckets) + len(self._storage)
+
+        evicted = 0
         while total_keys > self._max_keys:
             d_len = len(self._data)
             t_len = len(self._token_buckets)
@@ -862,7 +884,24 @@ class MemoryBackend(BaseBackend):
             else:
                 break
 
+            evicted += 1
             total_keys = len(self._data) + len(self._token_buckets) + len(self._storage)
+
+        if evicted:
+            # Each one restarts a live count (a client can churn keys to reset
+            # its own); say so, at most once per cleanup interval.
+            self._live_evictions += evicted
+            if now - self._last_eviction_warning >= self._cleanup_interval:
+                log_backend_operation(
+                    "memory_evicted_live_entries",
+                    f"Memory backend is full ({self._max_keys} keys): evicted "
+                    f"{self._live_evictions} live rate-limit entries, whose "
+                    "counts restart. Raise RATELIMIT_MEMORY_MAX_KEYS or use a "
+                    "shared backend.",
+                    level="warning",
+                )
+                self._live_evictions = 0
+                self._last_eviction_warning = now
 
         self._last_cleanup = now
 

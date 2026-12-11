@@ -679,8 +679,8 @@ class UserTierAssignment(models.Model):
         related_name="ratelimit_tier",
     )
     tier: Any = models.ForeignKey("UserTier", on_delete=models.CASCADE)
-    expires_at: "models.DateTimeField[datetime, datetime]" = models.DateTimeField(
-        null=True, blank=True
+    expires_at: "models.DateTimeField[datetime | None, datetime | None]" = (
+        models.DateTimeField(null=True, blank=True)
     )
 
     def __str__(self) -> str:
@@ -775,8 +775,8 @@ class APIKey(models.Model):
     created_at: "models.DateTimeField[datetime, datetime]" = models.DateTimeField(
         auto_now_add=True
     )
-    last_used_at: "models.DateTimeField[datetime, datetime]" = models.DateTimeField(
-        null=True, blank=True
+    last_used_at: "models.DateTimeField[datetime | None, datetime | None]" = (
+        models.DateTimeField(null=True, blank=True)
     )
 
     def __str__(self) -> str:
@@ -808,7 +808,7 @@ class RateLimitEvent(models.Model):
 
     # Optional context
     ip_address: Any = models.GenericIPAddressField(null=True, blank=True)
-    user_id: "models.PositiveBigIntegerField[int, int]" = (
+    user_id: "models.PositiveBigIntegerField[int | None, int | None]" = (
         models.PositiveBigIntegerField(null=True, blank=True)
     )
 
