@@ -50,6 +50,12 @@ class RateLimitSettings:
     trusted_proxies: Optional[list] = None
     trust_forwarded_headers: bool = True
 
+    # Network masks for IP keys: clients in the same IPv4 /ipv4_mask or IPv6
+    # /ipv6_mask network share one counter. The defaults (32, 128) key every
+    # address on its own, as before these settings existed.
+    ipv4_mask: int = 32
+    ipv6_mask: int = 128
+
     # Error Handling
     log_exceptions: bool = True
     exception_handler: Optional[str] = None
@@ -107,6 +113,8 @@ class RateLimitSettings:
         enabled = getattr(django_settings, "RATELIMIT_ENABLE", True)
         if not isinstance(enabled, bool):
             raise ImproperlyConfigured("RATELIMIT_ENABLE must be a boolean")
+        ipv4_mask = _ip_mask_setting("RATELIMIT_IPV4_MASK", 32)
+        ipv6_mask = _ip_mask_setting("RATELIMIT_IPV6_MASK", 128)
 
         return cls(
             enabled=enabled,
@@ -137,6 +145,8 @@ class RateLimitSettings:
             trust_forwarded_headers=getattr(
                 django_settings, "RATELIMIT_TRUST_FORWARDED_HEADERS", True
             ),
+            ipv4_mask=ipv4_mask,
+            ipv6_mask=ipv6_mask,
             log_exceptions=getattr(django_settings, "RATELIMIT_LOG_EXCEPTIONS", True),
             collect_metrics=getattr(
                 django_settings, "RATELIMIT_COLLECT_METRICS", False
@@ -180,6 +190,17 @@ class RateLimitSettings:
             ),
             custom_configs=custom_configs,
         )
+
+
+def _ip_mask_setting(name: str, bits: int) -> int:
+    """Read a network mask setting: a prefix length from 0 to ``bits``."""
+    value = getattr(django_settings, name, bits)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= bits:
+        raise ImproperlyConfigured(
+            f"{name} must be an integer from 0 to {bits} (a prefix length), "
+            f"not {value!r}"
+        )
+    return value
 
 
 # Explicitly-configured settings (via configure(), mainly for tests).

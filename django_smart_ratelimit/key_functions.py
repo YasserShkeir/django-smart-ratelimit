@@ -8,6 +8,7 @@ and ensure consistent behavior.
 
 import hashlib
 import inspect
+import ipaddress
 import logging
 from typing import Any, Callable, List, Optional, Union
 
@@ -16,6 +17,7 @@ from asgiref.sync import iscoroutinefunction
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 
+from .config import get_settings
 from .exceptions import KeyGenerationError
 
 logger = logging.getLogger(__name__)
@@ -35,13 +37,46 @@ def get_ip_key(request: HttpRequest) -> str:
         Client IP extraction (and whether forwarded headers such as
         X-Forwarded-For are trusted) is governed by ``RATELIMIT_TRUSTED_PROXIES``
         / ``RATELIMIT_TRUST_FORWARDED_HEADERS``. See
-        :func:`django_smart_ratelimit.policy.get_client_ip`.
+        :func:`django_smart_ratelimit.policy.get_client_ip`. With
+        ``RATELIMIT_IPV4_MASK`` / ``RATELIMIT_IPV6_MASK`` set below 32 / 128,
+        the address is the client's network address under that mask.
     """
     # Delegate to the shared, proxy-trust-aware extractor so the rate-limit key
     # and the CIDR allow/deny lists agree on the client IP.
     from .policy import get_client_ip
 
-    return f"ip:{get_client_ip(request)}"
+    return f"ip:{_masked_ip(get_client_ip(request))}"
+
+
+def _masked_ip(ip: str) -> str:
+    """``ip``'s network address under RATELIMIT_IPV4_MASK / RATELIMIT_IPV6_MASK.
+
+    With the default masks (32 and 128), ``ip`` is returned as it is, without
+    being parsed, so keys stay exactly what they were. A value that is not an
+    IP address (``"unknown"``) is returned as it is. An IPv4 client seen as an
+    IPv4-mapped IPv6 address (``::ffff:a.b.c.d``, on a dual-stack socket) gets
+    the IPv4 mask, and its network address in IPv4 form.
+    """
+    settings = get_settings()
+    ipv4_mask, ipv6_mask = settings.ipv4_mask, settings.ipv6_mask
+    if ipv4_mask == 32 and ipv6_mask == 128:
+        return ip
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is None:
+            if ipv6_mask == 128:
+                return ip
+            network = ipaddress.IPv6Network((address, ipv6_mask), strict=False)
+            return str(network.network_address)
+        address = address.ipv4_mapped
+    if ipv4_mask == 32:
+        return ip
+    return str(
+        ipaddress.IPv4Network((address, ipv4_mask), strict=False).network_address
+    )
 
 
 def get_user_key(request: HttpRequest) -> str:

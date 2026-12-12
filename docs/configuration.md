@@ -192,6 +192,36 @@ present forwarded header is trusted (the historical behavior).
 or list it in `SILENCED_SYSTEM_CHECKS`. See the deployment guide for the
 security rationale.
 
+### IP network masks
+
+By default every client address has its own counter. A client given a whole
+IPv6 network (usually a /64, often a /56 or /48) can then send each request
+from a new address and never be limited. Two settings (added in 4.15.0) make
+the clients of one network share a counter:
+
+```python
+# Prefix length for IPv4 addresses, 0-32 (default: 32, every address apart)
+RATELIMIT_IPV4_MASK = 32
+
+# Prefix length for IPv6 addresses, 0-128 (default: 128, every address apart)
+RATELIMIT_IPV6_MASK = 64
+```
+
+The network address replaces the client address in the key, as in
+django-ratelimit: with `RATELIMIT_IPV6_MASK = 64`, `2001:db8:1:2::1` and
+`2001:db8:1:2:aaaa::3` are both counted as `ip:2001:db8:1:2::`. This applies to
+every key made from the client IP: `key="ip"`, the anonymous side of `"user"`
+and `"user_or_ip"`, the middleware's default key, the DRF throttles' default
+identity, and the built-in key functions that fall back to the IP. An IPv4
+client seen as an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`, on a
+dual-stack socket) gets the IPv4 mask. The CIDR allow and deny lists and
+`is_exempt_request()` still match the client's own address.
+
+With the defaults the keys are exactly what they were before 4.15. Changing a
+mask changes the keys of the clients it covers, so their counts start again
+once. The values must be integers in range; anything else raises
+`ImproperlyConfigured`. 5.0 may change the IPv6 default to 64.
+
 ## Circuit Breaker Configuration
 
 Protects your application when backends are unhealthy.

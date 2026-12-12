@@ -33,6 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slot stayed taken until `ttl` and the next request could get a 429. Such a
   slot is now released as soon as the acquire finishes.
 
+### Added
+
+- `RATELIMIT_IPV4_MASK` (default 32) and `RATELIMIT_IPV6_MASK` (default 128),
+  with the same meaning as in django-ratelimit: the client's network address
+  under the mask replaces its address in every IP key (`key="ip"`, the
+  anonymous side of `"user"` / `"user_or_ip"`, the middleware's default key,
+  the DRF throttles' identity, and the key functions that fall back to the
+  IP). With `RATELIMIT_IPV6_MASK = 64`, a client can no longer get a fresh
+  limit by moving to another address in its /64. An IPv4-mapped address takes
+  the IPv4 mask. The defaults leave every key exactly as it was; an invalid
+  value raises `ImproperlyConfigured`. See
+  [IP network masks](docs/configuration.md#ip-network-masks). **5.0 may change
+  the IPv6 default to 64**, so that one IPv6 client network shares one counter
+  without configuration; set `RATELIMIT_IPV6_MASK` now to keep either
+  behaviour across that upgrade.
+
 ## [4.14.1] - 2026-12-12
 
 ### Fixed
