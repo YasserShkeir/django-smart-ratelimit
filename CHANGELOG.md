@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Memcached backend could forget a counter before its window ended.**
+  Memcached counts expiry in whole ticks of its own clock, and a clock-aligned
+  counter was stored for exactly one window, so it could expire up to a second
+  early. On short windows that let requests through (a 2/s limit allowed a
+  third request), and on long ones it could reset a counter in the window's
+  last second. Clock-aligned counters now live one second longer; the window
+  itself is unchanged.
 - **The staff dashboard is usable with a screen reader and the keyboard.** Its
   "Window" dropdown had no label, the form submitted as soon as the value
   changed (there is a "Show" button now), the help text had a contrast of

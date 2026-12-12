@@ -166,8 +166,14 @@ class MemcachedBackend(BaseBackend):
 
     def incr(self, key: str, period: int) -> int:
         """Increment and return the counter for ``key`` within ``period``."""
-        mkey = self._window_key(key, period)
-        expire = _expire_for(period)
+        suffix = get_time_bucket_key_suffix(period)
+        mkey = _safe_memcached_key(normalize_key(key, self._key_prefix) + suffix)
+        # A clock-aligned key (``suffix``) changes at the window boundary, so its
+        # TTL only has to outlive the window. Memcached counts expiry in whole
+        # ticks of its own clock, so a TTL of exactly ``period`` could end the
+        # counter up to a second early, inside the window. An unaligned key's
+        # TTL is the window itself and stays ``period``.
+        expire = _expire_for(period + 1 if suffix else period)
         self._periods.add(period)
         try:
             # add() is atomic and only succeeds when the key does not yet exist,
