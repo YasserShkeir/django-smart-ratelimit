@@ -434,6 +434,11 @@ class RedisBackend(BaseBackend):
         if type(self).init_client is not RedisBackend.init_client:
             return  # builds its own client (Redis Cluster): url is no way out
         ignored = {k: kwargs[k] for k in _CONNECTION_OPTIONS if k in kwargs}
+        if not url:
+            # An option equal to the one in use changes nothing, now or in 5.0.
+            ignored = {
+                k: v for k, v in ignored.items() if str(v) != str(self.config.get(k))
+            }
         if not ignored:
             return
         shown = ", ".join(

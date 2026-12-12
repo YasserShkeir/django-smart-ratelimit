@@ -33,38 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slot stayed taken until `ttl` and the next request could get a 429. Such a
   slot is now released as soon as the acquire finishes.
 
-### Added
-
-- `RATELIMIT_IPV4_MASK` (default 32) and `RATELIMIT_IPV6_MASK` (default 128),
-  with the same meaning as in django-ratelimit: the client's network address
-  under the mask replaces its address in every IP key (`key="ip"`, the
-  anonymous side of `"user"` / `"user_or_ip"`, the middleware's default key,
-  the DRF throttles' identity, and the key functions that fall back to the
-  IP). With `RATELIMIT_IPV6_MASK = 64`, a client can no longer get a fresh
-  limit by moving to another address in its /64. An IPv4-mapped address takes
-  the IPv4 mask. The defaults leave every key exactly as it was; an invalid
-  value raises `ImproperlyConfigured`. See
-  [IP network masks](docs/configuration.md#ip-network-masks). **5.0 may change
-  the IPv6 default to 64**, so that one IPv6 client network shares one counter
-  without configuration; set `RATELIMIT_IPV6_MASK` now to keep either
-  behaviour across that upgrade.
-
-## [4.14.1] - 2026-12-12
-
-### Fixed
-
-- **The Memcached backend could forget a counter before its window ended.**
-  Memcached counts expiry in whole ticks of its own clock, and a clock-aligned
-  counter was stored for exactly one window, so it could expire up to a second
-  early. On short windows that let requests through (a 2/s limit allowed a
-  third request), and on long ones it could reset a counter in the window's
-  last second. Clock-aligned counters now live one second longer; the window
-  itself is unchanged.
-- **The staff dashboard is usable with a screen reader and the keyboard.** Its
-  "Window" dropdown had no label, the form submitted as soon as the value
-  changed (there is a "Show" button now), the help text had a contrast of
-  3.54:1, and the page had no `main` landmark. An automated WCAG 2.2 A/AA
-  audit now finds no violations.
 - **`algorithm="token_bucket"` fell back to window counting on the multi and
   MongoDB backends**, logging an error on every request: `bucket_size` was
   ignored (a 1/m view with `bucket_size=5` let one request through, not five).
@@ -83,7 +51,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and `ACCESSIBILITY.md`.
+- `RATELIMIT_IPV4_MASK` (default 32) and `RATELIMIT_IPV6_MASK` (default 128),
+  with the same meaning as in django-ratelimit: the client's network address
+  under the mask replaces its address in every IP key (`key="ip"`, the
+  anonymous side of `"user"` / `"user_or_ip"`, the middleware's default key,
+  the DRF throttles' identity, and the key functions that fall back to the
+  IP). With `RATELIMIT_IPV6_MASK = 64`, a client can no longer get a fresh
+  limit by moving to another address in its /64. An IPv4-mapped address takes
+  the IPv4 mask. The defaults leave every key exactly as it was; an invalid
+  value raises `ImproperlyConfigured`. See
+  [IP network masks](docs/configuration.md#ip-network-masks). **5.0 may change
+  the IPv6 default to 64**, so that one IPv6 client network shares one counter
+  without configuration; set `RATELIMIT_IPV6_MASK` now to keep either
+  behaviour across that upgrade.
 - **A warning when the Redis backend is given `host`, `port`, `db` or
   `password`**, such as in a multi backend child's `options` (the docs'
   example) or `RATELIMIT_BACKEND_CONFIG`. It ignores them and connects to the
@@ -91,6 +71,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still does (changing the connection is left to 5.0), and now logs it once per
   process, naming the options and the server it uses. A `url` passed the same
   way works today; the docs' examples use one now.
+
+## [4.14.1] - 2026-12-12
+
+### Fixed
+
+- **The Memcached backend could forget a counter before its window ended.**
+  Memcached counts expiry in whole ticks of its own clock, and a clock-aligned
+  counter was stored for exactly one window, so it could expire up to a second
+  early. On short windows that let requests through (a 2/s limit allowed a
+  third request), and on long ones it could reset a counter in the window's
+  last second. Clock-aligned counters now live one second longer; the window
+  itself is unchanged.
+- **The staff dashboard is usable with a screen reader and the keyboard.** Its
+  "Window" dropdown had no label, the form submitted as soon as the value
+  changed (there is a "Show" button now), the help text had a contrast of
+  3.54:1, and the page had no `main` landmark. An automated WCAG 2.2 A/AA
+  audit now finds no violations.
+
+### Added
+
+- `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and `ACCESSIBILITY.md`.
 
 ## [4.14.0] - 2026-12-11
 

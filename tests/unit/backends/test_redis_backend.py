@@ -103,6 +103,20 @@ class RedisBackendTests(TestCase):
         second = logger.warning.call_args_list[1]
         self.assertIn("host='10.0.0.8'", second.args[0] % second.args[1:])
 
+    @override_settings(RATELIMIT_REDIS={"host": "10.0.0.1", "port": 6379, "db": 0})
+    def test_options_equal_to_the_ones_in_use_are_not_warned_about(self):
+        """Passing the server RATELIMIT_REDIS already names changes nothing."""
+        from django_smart_ratelimit.backends import redis_backend
+
+        with patch.object(redis_backend, "_warned_connection_options", set()):
+            with patch.object(redis_backend, "logger") as logger:
+                self.RedisBackend(host="10.0.0.1", port="6379", db=0)
+                self.assertEqual(logger.warning.call_count, 0)
+                self.RedisBackend(host="10.0.0.1", port=6380)
+        message = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+        self.assertIn("(port=6380)", message)
+        self.assertNotIn("host=", message)
+
     @override_settings(RATELIMIT_REDIS={"url": "redis://user:pw@redis.internal:6380/2"})
     def test_ignored_options_warning_names_the_url_without_credentials(self):
         from django_smart_ratelimit.backends import redis_backend
