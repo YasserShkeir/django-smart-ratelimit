@@ -75,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still counts in windows). `TokenBucketAlgorithm` also uses its generic path
   for a backend that implements `get`/`set` but not `token_bucket_check`;
   `BaseBackend`'s stub made that path unreachable.
+- The django-modern-rest throttles accept `algorithm="token_bucket"` on the
+  MongoDB backend, and on the multi backend when at least one of its backends
+  has a token bucket (both were refused at startup). If the backend refuses the
+  bucket at run time (MongoDB before 4.2), they count in windows, as
+  `@rate_limit` does, instead of failing open or closed on every request.
 
 ### Added
 

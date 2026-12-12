@@ -126,13 +126,18 @@ algorithms need a backend that can store a bucket:
 | `redis`, `redis_cluster` | yes | yes | yes |
 | `database` | yes | yes | yes |
 | `async_redis` (for `SmartAsyncThrottle`) | yes | no | no |
-| `mongodb` | yes | no | no |
+| `mongodb` | yes | yes (MongoDB 4.2+) | no |
 | `memcached` | yes | no | no |
-| `multi` | yes | no | no |
+| `multi` | yes | when one of its backends does | no |
 
 A throttle with a bucket algorithm on a backend that cannot run it raises
 `ImproperlyConfigured` when dmr builds the controller, at startup, instead of
-failing on every request.
+failing on every request. The multi backend runs `token_bucket` on its first
+healthy backend that has one, so at least one of the backends it is configured
+with (`RATELIMIT_MULTI_BACKENDS`) must be able to.
+
+A MongoDB server older than 4.2 refuses the token bucket's update. The throttle
+then counts in windows, as `@rate_limit` does, and the backend logs a warning.
 
 `async_redis` is awaited directly by `SmartAsyncThrottle`, with no worker
 thread. That backend cannot read a counter back, so with it `report_usage`
