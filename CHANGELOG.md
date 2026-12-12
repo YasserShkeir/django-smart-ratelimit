@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Documentation: links are underlined and secondary text is darker.** Links
+  in running text were set apart by colour only, and sidebar section labels
+  and code comments sat just under the 4.5:1 contrast minimum.
+
 ## [4.14.1] - 2026-12-12
 
 ### Fixed

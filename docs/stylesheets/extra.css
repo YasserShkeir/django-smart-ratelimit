@@ -1,0 +1,17 @@
+/*
+ * Text the reader can tell apart (WCAG 2.2, 1.4.1 and 1.4.3).
+ *
+ * Links in running text were set apart by colour only, so they are
+ * underlined. The theme's secondary text (sidebar section labels, code
+ * comments and punctuation) sat just under the 4.5:1 contrast minimum,
+ * at 4.42:1 and 4.48:1, so it is made a little stronger.
+ */
+.md-typeset a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+:root,
+[data-md-color-scheme="default"] {
+  --md-default-fg-color--light: hsla(0, 0%, 0%, 0.62);
+}
