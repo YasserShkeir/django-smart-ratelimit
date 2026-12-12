@@ -6,7 +6,9 @@ Thank you for your interest in contributing to Django Smart Ratelimit. This libr
 
 ## Code of Conduct
 
-By participating in this project, you agree to maintain a respectful and inclusive environment for all contributors.
+By participating in this project, you agree to follow its [Code of Conduct](CODE_OF_CONDUCT.md).
+
+Accessibility problems are bugs here: see [ACCESSIBILITY.md](ACCESSIBILITY.md) for what is covered and how to report one.
 
 ## Development Setup
 

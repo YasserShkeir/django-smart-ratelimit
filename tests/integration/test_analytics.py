@@ -13,6 +13,7 @@ from django.contrib.auth.models import User
 from django.core import mail
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
+from django.urls import include, path
 from django.utils import timezone
 
 import django_smart_ratelimit.admin  # noqa: F401
@@ -166,6 +167,27 @@ def test_dashboard_staff_only():
     request2 = RequestFactory().get("/dashboard/")
     request2.user = regular
     assert RateLimitDashboardView.as_view()(request2).status_code == 403
+
+
+# The dashboard template links to the CSV export by its namespaced URL name.
+urlpatterns = [path("ratelimit/", include("django_smart_ratelimit.urls"))]
+
+
+@override_settings(ROOT_URLCONF=__name__)
+def test_dashboard_form_is_labelled_and_submits_with_a_button():
+    """The dropdown had no label and submitted the form on change."""
+    _seed()
+    request = RequestFactory().get("/dashboard/?days=7")
+    request.user = User.objects.create(username="admin", is_staff=True)
+    response = RateLimitDashboardView.as_view()(request)
+    response.render()
+    html = response.content.decode()
+
+    assert '<label for="days">' in html
+    assert '<select id="days" name="days">' in html
+    assert '<button type="submit">' in html
+    assert "onchange" not in html
+    assert "<main>" in html
 
 
 def test_offenders_csv_view():
