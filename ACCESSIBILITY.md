@@ -15,7 +15,7 @@ problem is treated as a bug.
 
 | Part | State |
 | --- | --- |
-| Staff dashboard (`dashboard/`) | Audited with AccessLint against the WCAG 2.2 level A and AA rules: no violations. It is plain HTML and CSS with no JavaScript, and every control works with the keyboard. This applies to versions after 4.14.0; see "Known limitations". |
+| Staff dashboard (`dashboard/`) | Audited with AccessLint against the WCAG 2.2 level A and AA rules: no violations. It is plain HTML and CSS with no JavaScript, and every control works with the keyboard. This applies from 4.14.1; see "Known limitations". |
 | 429 responses | The library sends the status code, the `Retry-After` and `X-RateLimit-*` headers, and a plain-text body, or JSON when the client asks for it. If you render your own template for the 429 page, its accessibility is yours to check. |
 | Management commands | Plain text through Django's own styling, so `--no-color` and `--force-color` work. |
 | Documentation | Built with Material for MkDocs: light and dark themes, keyboard navigation and search. An automated audit of the home page found two violations, both in the theme's navigation markup (`aria-expanded` on `nav` elements). The pages have not been audited one by one. |
@@ -32,7 +32,7 @@ text size.
   documentation with a screen reader yet.
 - In 4.14.0 and earlier, the dashboard's "Window" dropdown has no label, the
   form submits as soon as the value changes, and the help text has a contrast
-  of 3.54:1 (4.5:1 is the minimum). All three are fixed in the next release.
+  of 3.54:1 (4.5:1 is the minimum). All three are fixed in 4.14.1.
 - The dashboard is in English only.
 - The documentation theme's navigation issue, above, is not fixed.
 
