@@ -11,6 +11,10 @@ theme:
     - navigation.expand
     - navigation.indexes
 
+# Accessibility adjustments: see the comment in the stylesheet.
+extra_css:
+  - stylesheets/extra.css
+
 nav:
   - Home: index.md
   - Guide:
