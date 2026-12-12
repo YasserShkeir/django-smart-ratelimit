@@ -16,23 +16,25 @@
     table { border-collapse: collapse; width: 100%; max-width: 720px; margin-top: 0.5rem; }
     th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid #eee; }
     th { color: #555; font-size: 0.85rem; }
-    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     .controls { margin: 1rem 0; }
-    .muted { color: #888; }
-    a.btn { display: inline-block; padding: 0.3rem 0.7rem; border: 1px solid #ccc; border-radius: 6px; text-decoration: none; color: #333; }
+    .muted { color: #666; }
+    a.btn, button { display: inline-block; padding: 0.3rem 0.7rem; border: 1px solid #767676; border-radius: 6px; text-decoration: none; color: #333; background: #fff; font: inherit; cursor: pointer; }
   </style>
 </head>
 <body>
+<main>
   <h1>Rate Limit Dashboard</h1>
 
   <form method="get" class="controls">
-    Window:
-    <select name="days" onchange="this.form.submit()">
+    <label for="days">Window</label>
+    <select id="days" name="days">
       <option value="1"{% if days == 1 %} selected{% endif %}>1 day</option>
       <option value="7"{% if days == 7 %} selected{% endif %}>7 days</option>
       <option value="30"{% if days == 30 %} selected{% endif %}>30 days</option>
       <option value="90"{% if days == 90 %} selected{% endif %}>90 days</option>
     </select>
+    <button type="submit">Show</button>
     <a class="btn" href="{% url 'django_smart_ratelimit:offenders-csv' %}?days={{ days }}">Download offenders CSV</a>
   </form>
 
@@ -51,9 +53,9 @@
     <div class="card"><div class="n">{{ window.block_rate|floatformat:3 }}</div><div class="l">block rate</div></div>
   </div>
 
-  <h2>Top offenders (most blocked)</h2>
-  <table>
-    <thead><tr><th>Key</th><th class="num">Blocked</th></tr></thead>
+  <h2 id="offenders-heading">Top offenders (most blocked)</h2>
+  <table aria-labelledby="offenders-heading">
+    <thead><tr><th scope="col">Key</th><th scope="col" class="num">Blocked</th></tr></thead>
     <tbody>
       {% for row in top_offenders %}
         <tr><td>{{ row.key }}</td><td class="num">{{ row.blocked_count }}</td></tr>
@@ -63,9 +65,9 @@
     </tbody>
   </table>
 
-  <h2>Rule hits</h2>
-  <table>
-    <thead><tr><th>Rule</th><th class="num">Hits</th><th class="num">Blocked</th></tr></thead>
+  <h2 id="rules-heading">Rule hits</h2>
+  <table aria-labelledby="rules-heading">
+    <thead><tr><th scope="col">Rule</th><th scope="col" class="num">Hits</th><th scope="col" class="num">Blocked</th></tr></thead>
     <tbody>
       {% for row in rule_hits %}
         <tr><td>{{ row.rule_name }}</td><td class="num">{{ row.hits }}</td><td class="num">{{ row.blocked }}</td></tr>
@@ -76,5 +78,6 @@
   </table>
 
   <p class="muted">Data requires <code>RATELIMIT_LOG_EVENTS = True</code>.</p>
+</main>
 </body>
 </html>

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The staff dashboard is usable with a screen reader and the keyboard.** Its
+  "Window" dropdown had no label, the form submitted as soon as the value
+  changed (there is a "Show" button now), the help text had a contrast of
+  3.54:1, and the page had no `main` landmark. An automated WCAG 2.2 A/AA
+  audit now finds no violations.
+
+### Added
+
+- `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and `ACCESSIBILITY.md`.
+
 ## [4.14.0] - 2026-12-11
 
 ### Added
