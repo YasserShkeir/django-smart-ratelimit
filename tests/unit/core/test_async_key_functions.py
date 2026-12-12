@@ -15,6 +15,7 @@ import warnings
 
 import pytest
 
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 
@@ -173,40 +174,39 @@ async def test_async_key_function_on_async_middleware():
 # ---------------------------------------------------------------------------
 
 
-def test_async_key_on_sync_view_raises(unawaited_warnings):
-    @rate_limit(key=client_key, rate="2/m")
-    def view(_request):
-        return HttpResponse("ok")
+def test_async_key_on_sync_view_is_refused_when_decorated(unawaited_warnings):
+    """At startup, not as an error on every request: it never limited anything."""
+    with pytest.raises(ImproperlyConfigured, match="client_key is defined with"):
 
-    with pytest.raises(KeyGenerationError, match="regular function, or an async"):
-        view(_request())
+        @rate_limit(key=client_key, rate="2/m")
+        def view(_request):
+            return HttpResponse("ok")
+
     gc.collect()
     assert _runtime_warnings(unawaited_warnings) == []
 
 
 @pytest.mark.parametrize("decorator", ["concurrency_limit", "quota"])
-def test_async_key_on_sync_concurrency_limit_and_quota_raises(decorator):
+def test_async_key_on_sync_concurrency_limit_and_quota_is_refused(decorator):
     decorate = (
         concurrency_limit(key=client_key, max_concurrent=1)
         if decorator == "concurrency_limit"
         else quota(key=client_key, limit=2)
     )
 
-    @decorate
-    def view(_request):
-        return HttpResponse("ok")
+    with pytest.raises(ImproperlyConfigured, match=f"@{decorator}"):
 
-    with pytest.raises(KeyGenerationError):
-        view(_request())
+        @decorate
+        def view(_request):
+            return HttpResponse("ok")
 
 
 @override_settings(RATELIMIT_MIDDLEWARE=_ASYNC_KEY_MIDDLEWARE)
-def test_async_key_function_on_sync_middleware_raises(unawaited_warnings):
-    middleware = RateLimitMiddleware(lambda request: HttpResponse("ok"))
-    assert not middleware.async_mode
-
-    with pytest.raises(KeyGenerationError):
-        middleware(_request())
+def test_async_key_function_on_sync_middleware_is_refused_when_loaded(
+    unawaited_warnings,
+):
+    with pytest.raises(ImproperlyConfigured, match="KEY_FUNCTION"):
+        RateLimitMiddleware(lambda request: HttpResponse("ok"))
     gc.collect()
     assert _runtime_warnings(unawaited_warnings) == []
 

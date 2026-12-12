@@ -7,47 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`algorithm="token_bucket"` now runs a real token bucket on the multi and
+  MongoDB backends, and on custom backends that implement `get`/`set` but not
+  `token_bucket_check`.** They used to count in windows (with an error logged
+  on every request), so `bucket_size` was ignored: a 1/m view with
+  `bucket_size=5` let one request through, not five. After upgrading, such a
+  view allows its burst. The bucket is new and starts full, so a client held
+  to the window rate can make `bucket_size` requests right after the deploy.
+  On a custom `get`/`set` backend the bucket is read and written in two steps,
+  so it is not atomic across processes.
+  - The multi backend runs the bucket on its first healthy child that has one.
+    A child without one (Memcached) is skipped without being marked unhealthy,
+    and when no child that has one is working, the call counts in windows on
+    the children that are, as before.
+  - The MongoDB backend's bucket is atomic (one update per request) and needs
+    MongoDB 4.2 or later. On an older server it logs a warning, counts in
+    windows, and tries again after 60 seconds.
+  - The django-modern-rest throttles accept `algorithm="token_bucket"` on
+    MongoDB, and on the multi backend when one of its backends has a bucket
+    (both were refused at startup).
+- **A key function defined with `async def` on a sync view is refused when the
+  view is decorated** (`@rate_limit`, `@quota`, `@concurrency_limit`), and on
+  a sync middleware stack when the middleware loads, with `ImproperlyConfigured`.
+  Such a key never limited anything (see Fixed). Elsewhere on a sync path (the
+  DRF throttles, the GraphQL integrations, a plain function that returns a
+  coroutine), the request raises `KeyGenerationError`.
+
 ### Fixed
 
-- **Documentation: links are underlined and secondary text is darker.** Links
-  in running text were set apart by colour only, and sidebar section labels
-  and code comments sat just under the 4.5:1 contrast minimum.
+- **A key function defined with `async def` limited nothing.** It was called
+  but never awaited, and the coroutine's repr, different on every request,
+  became the key: six concurrent requests at `2/m` all got a 200, and Python
+  warned that the coroutine was never awaited. On async views, `@rate_limit`,
+  `@aratelimit`, `@concurrency_limit`, `@quota` and the middleware's
+  `KEY_FUNCTION` now await it on the event loop.
 - `@rate_limit(algorithm="leaky_bucket")` on an async view (database or Redis
   backend) sent `X-RateLimit-Remaining: 0` on every response, along with
   token-bucket headers the sync path does not send (`X-RateLimit-Bucket-*`, a
   `Retry-After` of the whole period, and an `X-RateLimit-Reset` that ignored
   `RATELIMIT_ALIGN_WINDOW_TO_CLOCK = False`). It now sends the same headers as
   a sync view for the same requests.
-- **A key function defined with `async def` limited nothing.** It was called
-  but never awaited, and the coroutine's repr, different on every request,
-  became the key: six concurrent requests at `2/m` all got a 200, and Python
-  warned that the coroutine was never awaited. On async views, `@rate_limit`,
-  `@aratelimit`, `@concurrency_limit`, `@quota` and the middleware's
-  `KEY_FUNCTION` now await it on the event loop. Synchronous code (sync views,
-  a sync middleware chain, DRF throttles, the GraphQL integrations) raises
-  `KeyGenerationError` instead, saying to use a regular function or an async
-  view.
 - `@concurrency_limit` on an async view kept the slot of a request that was
   cancelled (a client disconnect, a timeout) while the slot was being taken:
   the acquire's worker thread took it anyway and the result was lost, so the
   slot stayed taken until `ttl` and the next request could get a 429. Such a
   slot is now released as soon as the acquire finishes.
-
-- **`algorithm="token_bucket"` fell back to window counting on the multi and
-  MongoDB backends**, logging an error on every request: `bucket_size` was
-  ignored (a 1/m view with `bucket_size=5` let one request through, not five).
-  The multi backend now runs the bucket on its first healthy child that has
-  one, skipping a child without one (such as Memcached) without marking it
-  unhealthy. The MongoDB backend has an atomic token bucket (one update per
-  request; needs MongoDB 4.2 or later: on an older server it logs a warning and
-  still counts in windows). `TokenBucketAlgorithm` also uses its generic path
-  for a backend that implements `get`/`set` but not `token_bucket_check`;
-  `BaseBackend`'s stub made that path unreachable.
-- The django-modern-rest throttles accept `algorithm="token_bucket"` on the
-  MongoDB backend, and on the multi backend when at least one of its backends
-  has a token bucket (both were refused at startup). If the backend refuses the
-  bucket at run time (MongoDB before 4.2), they count in windows, as
-  `@rate_limit` does, instead of failing open or closed on every request.
+- **Documentation: links are underlined and secondary text is darker.** Links
+  in running text were set apart by colour only, and sidebar section labels
+  and code comments sat just under the 4.5:1 contrast minimum.
 
 ### Added
 
@@ -60,17 +69,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit by moving to another address in its /64. An IPv4-mapped address takes
   the IPv4 mask. The defaults leave every key exactly as it was; an invalid
   value raises `ImproperlyConfigured`. See
-  [IP network masks](docs/configuration.md#ip-network-masks). **5.0 may change
-  the IPv6 default to 64**, so that one IPv6 client network shares one counter
-  without configuration; set `RATELIMIT_IPV6_MASK` now to keep either
-  behaviour across that upgrade.
+  [IP network masks](docs/configuration.md#ip-network-masks).
+  - **If you moved from django-ratelimit and still have either setting in your
+    settings**, it now takes effect: those clients' keys change once (their
+    counts start again), and each network shares one counter.
+  - **5.0 may change the IPv6 default to 64**, so that one IPv6 client network
+    shares one counter without configuration; set `RATELIMIT_IPV6_MASK` now to
+    keep either behaviour across that upgrade.
 - **A warning when the Redis backend is given `host`, `port`, `db` or
-  `password`**, such as in a multi backend child's `options` (the docs'
-  example) or `RATELIMIT_BACKEND_CONFIG`. It ignores them and connects to the
-  server in `RATELIMIT_REDIS`, so a "secondary" Redis child is the primary. It
-  still does (changing the connection is left to 5.0), and now logs it once per
-  process, naming the options and the server it uses. A `url` passed the same
-  way works today; the docs' examples use one now.
+  `password`** that differ from the server it uses, such as in a multi backend
+  child's `options` (the docs' example) or `RATELIMIT_BACKEND_CONFIG`. It
+  ignores them and connects to the server in `RATELIMIT_REDIS`, so a
+  "secondary" Redis child is the primary. It still does (changing the
+  connection is left to 5.0), and now logs it once per process, naming the
+  options and the server it uses. A `url` passed the same way works today;
+  the docs' examples use one now.
 
 ## [4.14.1] - 2026-12-12
 

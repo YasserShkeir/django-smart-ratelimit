@@ -163,6 +163,52 @@ class TestMongoDBBackendMock(unittest.TestCase):
             ]
         self.assertEqual(codes, [200, 200, 429])
 
+    def test_token_bucket_view_on_an_old_server_logs_no_error_per_request(self):
+        """The window fallback is expected there: no ERROR on every request."""
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+
+        from django_smart_ratelimit import rate_limit
+
+        backend = MongoDBBackend(
+            host="localhost", port=27017, fail_open=True, algorithm="fixed_window"
+        )
+        self._server_without_update_pipelines()
+
+        @rate_limit(key="ip", rate="5/m", algorithm="token_bucket")
+        def view(_request):
+            return HttpResponse("ok")
+
+        factory = RequestFactory()
+        with (
+            patch("django_smart_ratelimit.decorator.get_backend", return_value=backend),
+            patch("django_smart_ratelimit.decorator.logger") as decorator_logger,
+        ):
+            for _ in range(4):
+                view(factory.get("/", REMOTE_ADDR="192.0.2.81"))
+        self.assertEqual(decorator_logger.error.call_count, 0)
+
+    def test_token_bucket_info_in_the_retry_window_is_not_implemented(self):
+        """While the server's refusal is remembered, so is the usage read."""
+        backend = MongoDBBackend(host="localhost", port=27017)
+        self._server_without_update_pipelines()
+        with self.assertLogs("django_smart_ratelimit.backends.mongodb", "WARNING"):
+            with self.assertRaises(NotImplementedError):
+                backend.token_bucket_check("tb:info", 5, 0, 5, 1)
+        with self.assertRaises(NotImplementedError):
+            backend.token_bucket_info("tb:info", 5, 0)
+
+    def test_token_bucket_fail_open_reports_a_full_bucket(self):
+        """As Redis does: a request let through on an error is not told 0 left."""
+        backend = MongoDBBackend(host="localhost", port=27017, fail_open=True)
+        self.mock_counter_collection.find_one_and_update.side_effect = (
+            pymongo.errors.AutoReconnect("connection reset")
+        )
+        allowed, meta = backend.token_bucket_check("tb:open", 5, 1.0, 5, 1)
+        self.assertTrue(allowed)
+        self.assertEqual(meta["tokens_remaining"], 5)
+        self.assertEqual(meta["bucket_size"], 5)
+
     def test_token_bucket_write_concern_error_is_a_backend_error(self):
         """An error after the server ran the update is a backend error."""
         backend = MongoDBBackend(host="localhost", port=27017, fail_open=False)

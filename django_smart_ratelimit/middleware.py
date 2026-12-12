@@ -18,7 +18,13 @@ from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate
 from .decorator import get_exception_handler
 from .exceptions import BackendError, RateLimitException
-from .key_functions import _await_key, _is_async_key, generate_key, get_ip_key
+from .key_functions import (
+    _await_key,
+    _is_async_key,
+    _reject_async_key_on_sync_view,
+    generate_key,
+    get_ip_key,
+)
 from .utils import (
     HttpResponseTooManyRequests,
     add_rate_limit_headers,
@@ -83,8 +89,8 @@ class RateLimitMiddleware:
         self.key_function = self._load_key_function(
             middleware_config.get("KEY_FUNCTION")
         )
-        # An ``async def`` KEY_FUNCTION is awaited on the async path; the sync
-        # path rejects it with KeyGenerationError.
+        # An ``async def`` KEY_FUNCTION is awaited on the async path; on a
+        # sync stack it is refused below, when the middleware is loaded.
         self.key_function_is_async = _is_async_key(self.key_function)
         self.block = middleware_config.get("BLOCK", True)
         self.skip_paths = middleware_config.get("SKIP_PATHS", [])
@@ -127,6 +133,10 @@ class RateLimitMiddleware:
         self.backend = get_backend(self.backend_name)
 
         self.async_mode = iscoroutinefunction(self.get_response)
+        if self.key_function_is_async and not self.async_mode:
+            _reject_async_key_on_sync_view(
+                self.key_function, "RATELIMIT_MIDDLEWARE['KEY_FUNCTION']"
+            )
         if self.async_mode:
             # Django decides how to call each middleware by inspecting the
             # instance. Unmarked, an async chain treats ``__call__`` as sync

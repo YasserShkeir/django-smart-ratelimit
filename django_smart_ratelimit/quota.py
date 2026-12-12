@@ -30,7 +30,12 @@ from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.utils import timezone
 
 from .decorator import _create_rate_limit_response, _get_request_from_args
-from .key_functions import _await_key, _is_async_key, generate_key
+from .key_functions import (
+    _await_key,
+    _is_async_key,
+    _reject_async_key_on_sync_view,
+    generate_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +191,8 @@ def quota(
         return f"quota:{generated}", int(req_cost)
 
     def decorator(func: Callable) -> Callable:
+        if key_is_async and not iscoroutinefunction(func):
+            _reject_async_key_on_sync_view(key, "@quota")
         if iscoroutinefunction(func):
 
             @functools.wraps(func)

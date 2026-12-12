@@ -396,11 +396,15 @@ class _SmartThrottle:
         """``(remaining, reset)`` without counting a request."""
         if self._bucket is not None:
             _, _, _, remaining_field, _, wait_field = _BUCKETS[str(self.algorithm)]
-            info = self._bucket.get_info(
-                backend, key, self.max_requests, self.duration_in_seconds
-            )
-            remaining = info.get(remaining_field, self.max_requests)
-            return self._remaining(remaining), self._seconds(info.get(wait_field))
+            try:
+                info = self._bucket.get_info(
+                    backend, key, self.max_requests, self.duration_in_seconds
+                )
+            except NotImplementedError:
+                pass  # counting in windows for now: report the window
+            else:
+                remaining = info.get(remaining_field, self.max_requests)
+                return self._remaining(remaining), self._seconds(info.get(wait_field))
         count = backend.get_count(key, self.duration_in_seconds)
         return self._remaining(self.max_requests - int(count)), self._window_reset(
             backend, key

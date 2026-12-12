@@ -4,6 +4,29 @@ Upgrade notes between major versions of django-smart-ratelimit, plus minor
 releases that change how requests are counted. To move from
 `django-ratelimit`, see [Migration](migration.md).
 
+## v4.14 → v4.15.0
+
+No code changes are needed for most projects, and keys are unchanged with
+default settings. Check these four things:
+
+1. **`algorithm="token_bucket"` on the multi or MongoDB backend, or on a custom
+   backend with `get`/`set` but no `token_bucket_check`.** These used to count
+   in windows; now they run a real bucket, so `bucket_size` takes effect. The
+   bucket is new and starts full: a client held to the window rate can make
+   `bucket_size` requests right after the deploy. MongoDB needs 4.2 or later
+   for it; an older server keeps counting in windows and logs a warning.
+2. **A key function defined with `async def`.** On async views it now works
+   (it used to limit nothing). On a sync view, or the middleware on a sync
+   stack, the app now fails at startup with `ImproperlyConfigured`: use a
+   regular function there, or make the view async.
+3. **`RATELIMIT_IPV4_MASK` or `RATELIMIT_IPV6_MASK` left over from
+   django-ratelimit.** This library ignored them before; now they apply. The
+   keys of the affected clients change once (their counts start again), and
+   each network shares one counter. Remove them to keep the old keys.
+4. **Redis children given `host`/`port`/`db`/`password` in `options`.** They are
+   still ignored (the server in `RATELIMIT_REDIS` is used), and a warning now
+   says so. Pass a `url` instead; 5.0 will use these options.
+
 ## v4.13.0 → v4.13.1
 
 A security and bug-fix release; upgrade as soon as you can if you use

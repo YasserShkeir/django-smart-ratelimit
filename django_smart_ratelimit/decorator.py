@@ -27,7 +27,12 @@ from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate, validate_rate_config
 from .context import RateLimitContext
 from .exceptions import BackendError, KeyGenerationError
-from .key_functions import _await_key, _is_async_key, generate_key
+from .key_functions import (
+    _await_key,
+    _is_async_key,
+    _reject_async_key_on_sync_view,
+    generate_key,
+)
 from .messages import ERROR_RATE_LIMIT_EXCEEDED
 from .performance import get_metrics
 from .pipeline import (
@@ -596,8 +601,10 @@ def rate_limit(
         )
         # On async views, an ``async def`` key is awaited on the event loop;
         # in a worker thread, calling it would only create its coroutine. On
-        # sync views, generate_key() rejects it with KeyGenerationError.
+        # a sync view it is refused here, when the view is decorated.
         key_is_async = _is_async_key(key)
+        if key_is_async and not iscoroutinefunction(func):
+            _reject_async_key_on_sync_view(key, "@rate_limit")
 
         if iscoroutinefunction(func):
 
@@ -753,7 +760,14 @@ def rate_limit(
                                 algorithm_config,
                             )
                         except Exception as exc:  # pragma: no cover - defensive
-                            logger.error(
+                            # NotImplementedError: the backend cannot run the
+                            # bucket now (see the sync path); expected.
+                            log = (
+                                logger.debug
+                                if isinstance(exc, NotImplementedError)
+                                else logger.error
+                            )
+                            log(
                                 "Async %s algorithm failed: %s; falling back to "
                                 "window limiting.",
                                 _algorithm,
@@ -1186,11 +1200,16 @@ def _handle_token_bucket_algorithm(
 
     except Exception as e:
         # If token bucket fails, fall back to standard rate limiting
-        logger.error(
-            "Token bucket algorithm failed with error: %s. "
-            "Falling back to standard rate limiting.",
-            str(e),
-        )
+        if isinstance(e, NotImplementedError):
+            # The backend cannot run a bucket (MongoDB before 4.2, a multi
+            # backend whose bucket children are down): expected, not an error.
+            logger.debug("Token bucket unavailable (%s); counting in windows.", e)
+        else:
+            logger.error(
+                "Token bucket algorithm failed with error: %s. "
+                "Falling back to standard rate limiting.",
+                str(e),
+            )
         # Fall back to standard algorithm, preserving shadow + cost
         return _handle_standard_rate_limiting(
             func,

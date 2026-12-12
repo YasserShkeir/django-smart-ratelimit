@@ -52,6 +52,23 @@ _warned_connection_options: Set[Tuple[str, str, str]] = set()
 _warned_connection_options_lock = threading.Lock()
 
 
+def _connection_in_use(url: Optional[str], config: Dict[str, Any]) -> Dict[str, Any]:
+    """The host, port, db and password the backend connects with."""
+    if not url:
+        return {k: config.get(k) for k in _CONNECTION_OPTIONS}
+    try:
+        parts = urlsplit(url)
+        db = int(parts.path.strip("/") or 0)
+        return {
+            "host": parts.hostname,
+            "port": parts.port or 6379,
+            "db": db,
+            "password": parts.password,
+        }
+    except ValueError:
+        return {}
+
+
 def _server_label(url: Optional[str], config: Dict[str, Any]) -> str:
     """The server a connection goes to, without its credentials."""
     if not url:
@@ -433,12 +450,13 @@ class RedisBackend(BaseBackend):
         """
         if type(self).init_client is not RedisBackend.init_client:
             return  # builds its own client (Redis Cluster): url is no way out
-        ignored = {k: kwargs[k] for k in _CONNECTION_OPTIONS if k in kwargs}
-        if not url:
-            # An option equal to the one in use changes nothing, now or in 5.0.
-            ignored = {
-                k: v for k, v in ignored.items() if str(v) != str(self.config.get(k))
-            }
+        # An option equal to the one in use changes nothing, now or in 5.0.
+        in_use = _connection_in_use(url, self.config)
+        ignored = {
+            k: kwargs[k]
+            for k in _CONNECTION_OPTIONS
+            if k in kwargs and str(kwargs[k]) != str(in_use.get(k))
+        }
         if not ignored:
             return
         shown = ", ".join(

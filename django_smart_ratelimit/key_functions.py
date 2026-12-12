@@ -477,6 +477,23 @@ def _is_async_key(key: Any) -> bool:
     )
 
 
+def _reject_async_key_on_sync_view(key: Any, where: str) -> None:
+    """Raise ImproperlyConfigured for an ``async def`` key on a sync path.
+
+    Called when a sync view is decorated or the middleware runs in sync mode,
+    so the mistake shows at startup rather than as an error on every request.
+    Such a key never limited anything: each call made a new coroutine, whose
+    text became a new key.
+    """
+    if _is_async_key(key):
+        name = getattr(key, "__qualname__", None) or repr(key)
+        raise ImproperlyConfigured(
+            f"{where}: the key function {name} is defined with `async def`, so "
+            "it only works on an async view (or the middleware on an async "
+            "stack). Use a regular function here."
+        )
+
+
 async def _await_key(key: Any, request: HttpRequest, *args: Any, **kwargs: Any) -> str:
     """Call an ``async def`` key function and await its key, on the event loop.
 

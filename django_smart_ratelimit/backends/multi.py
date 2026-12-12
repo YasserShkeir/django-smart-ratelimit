@@ -442,10 +442,11 @@ class MultiBackend(BaseBackend):
                 self._mark_unhealthy(backend)
                 continue
 
-        if not attempted_backends:
+        if not attempted_backends and not unsupported:
             # Every backend was marked unhealthy, so none was tried. One
             # transient error used to make every call fail until the next health
-            # check; try them anyway, in order.
+            # check; try them anyway, in order. (Not when a healthy child lacks
+            # an optional call: the caller then counts in windows on it.)
             for name, backend in ordered_backends:
                 if id(backend) in unsupported:
                     continue
@@ -472,6 +473,15 @@ class MultiBackend(BaseBackend):
             duration=time.time() - start_time,
             level="error",
         )
+
+        if unsupported:
+            # Some child lacks this optional call and every child that has it
+            # failed or is unhealthy: say so, as a single backend would, so the
+            # caller counts in windows on the children that still work, instead
+            # of failing open or closed here.
+            raise NotImplementedError(
+                f"No working backend supports {method_name}"
+            ) from last_exception
 
         if last_exception:
             # Use the mixin's error handling
@@ -508,10 +518,6 @@ class MultiBackend(BaseBackend):
                 return None
 
             raise last_exception
-        if unsupported:
-            # No child supports the call: say so, as a single backend would,
-            # so the caller can use its generic path.
-            raise NotImplementedError(f"No backend supports {method_name}")
         # Only reachable with no backends configured; BackendError, unlike the
         # RuntimeError it replaces, goes through the usual error handling.
         raise BackendError(error_msg)

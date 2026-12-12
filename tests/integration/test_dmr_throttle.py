@@ -507,6 +507,40 @@ def test_report_usage_does_not_count():
     assert seen["X-RateLimit-Remaining"] == "3"
 
 
+def test_a_bucket_the_backend_refuses_counts_and_reports_in_windows():
+    """A MongoDB server before 4.2 refuses the bucket at run time.
+
+    The throttle counts in windows then, and its usage report shows the
+    window count instead of a full bucket.
+    """
+    from django_smart_ratelimit.backends.base import BaseBackend
+
+    class RefusesBucket(MemoryBackend):
+        get = BaseBackend.get
+        set = BaseBackend.set
+
+        def token_bucket_check(self, *args, **kwargs):
+            raise NotImplementedError("needs MongoDB 4.2+")
+
+        def token_bucket_info(self, *args, **kwargs):
+            raise NotImplementedError("needs MongoDB 4.2+")
+
+    throttle = SmartSyncThrottle(
+        5, Rate.minute, algorithm="token_bucket", backend=RefusesBucket()
+    )
+    seen = {}
+
+    class Items(Controller[MsgspecSerializer]):
+        throttling = (throttle,)
+
+        def get(self) -> str:
+            seen.update(throttle.report_usage(self.api_endpoints["GET"], self))
+            return "ok"
+
+    assert codes(call(Items.as_view(), 2, ip="203.0.113.61")) == [200, 200]
+    assert seen["X-RateLimit-Remaining"] == "3"
+
+
 def test_429_is_in_the_openapi_responses():
     class Items(Controller[MsgspecSerializer]):
         throttling = (SmartSyncThrottle(5, Rate.minute),)

@@ -562,7 +562,9 @@ class MongoDBBackend(BaseBackend):
         except (DuplicateKeyError, WriteConcernError, ExecutionTimeout) as e:
             # The server ran the update (or timed out on it): a backend error.
             logger.error(f"Error in token bucket check for key {key}: {e}")
-            return self._handle_backend_error("token_bucket_check", key, e)
+            return self._token_bucket_failed(
+                key, e, bucket_size, refill_rate, tokens_requested
+            )
         except OperationFailure as e:
             # The server refused the update itself, e.g. MongoDB before 4.2,
             # which has no update pipelines.
@@ -581,8 +583,9 @@ class MongoDBBackend(BaseBackend):
             ) from e
         except Exception as e:
             logger.error(f"Error in token bucket check for key {key}: {e}")
-            # Raises BackendError unless the backend fails open.
-            return self._handle_backend_error("token_bucket_check", key, e)
+            return self._token_bucket_failed(
+                key, e, bucket_size, refill_rate, tokens_requested
+            )
 
         allowed = bool(doc["allowed"])
         tokens = doc["tokens"]
@@ -596,10 +599,29 @@ class MongoDBBackend(BaseBackend):
             tokens, bucket_size, refill_rate, time_to_refill, tokens_requested
         )
 
+    def _token_bucket_failed(
+        self,
+        key: str,
+        error: Exception,
+        bucket_size: int,
+        refill_rate: float,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Fail open with a full bucket, as Redis does, or raise BackendError."""
+        allowed, _ = self._handle_backend_error("token_bucket_check", key, error)
+        return allowed, format_token_bucket_metadata(
+            bucket_size, bucket_size, refill_rate, 0.0, tokens_requested
+        )
+
     def token_bucket_info(
         self, key: str, bucket_size: int, refill_rate: float
     ) -> Dict[str, Any]:
         """The token bucket's state, without consuming tokens (one read)."""
+        if time.monotonic() < self._token_bucket_retry_at:
+            # The server refused the bucket update: it is counting in windows.
+            raise NotImplementedError(
+                "MongoDB rejected the token bucket update (needs MongoDB 4.2+)"
+            )
         now = get_current_timestamp()
         tokens: float = bucket_size
         last_refill = now

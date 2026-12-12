@@ -31,7 +31,12 @@ from django.core.exceptions import ImproperlyConfigured
 
 from .backends import get_backend
 from .decorator import _create_rate_limit_response, _get_request_from_args
-from .key_functions import _await_key, _is_async_key, generate_key
+from .key_functions import (
+    _await_key,
+    _is_async_key,
+    _reject_async_key_on_sync_view,
+    generate_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +113,8 @@ def concurrency_limit(
     key_is_async = _is_async_key(key)
 
     def decorator(func: Callable) -> Callable:
+        if key_is_async and not iscoroutinefunction(func):
+            _reject_async_key_on_sync_view(key, "@concurrency_limit")
         if iscoroutinefunction(func):
 
             @functools.wraps(func)
