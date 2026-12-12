@@ -122,6 +122,24 @@ def test_hit_limits_a_non_ascii_key():
     assert allowed == [True, True, False]
 
 
+@pytest.mark.parametrize("aligned, expected_expire", [(True, 2), (False, 1)])
+def test_clock_aligned_counter_outlives_its_window(aligned, expected_expire):
+    """Memcached expires in whole ticks of its own clock.
+
+    A clock-aligned counter stored for exactly ``period`` seconds could vanish
+    inside its window, so a 2/s limit let a third request through. Its TTL is
+    now one second longer; the key name still changes at the boundary. An
+    unaligned counter's TTL is the window, so it stays ``period``.
+    """
+    pytest.importorskip("pymemcache")
+    backend = _backend()
+    backend._client = mock.Mock()
+    backend._client.add.return_value = True
+    with override_settings(RATELIMIT_ALIGN_WINDOW_TO_CLOCK=aligned):
+        assert backend.incr("k", 1) == 1
+    assert backend._client.add.call_args.kwargs["expire"] == expected_expire
+
+
 def test_explicit_fail_open_false_beats_the_global_setting():
     """fail_open=False is kept when RATELIMIT_FAIL_OPEN is True.
 
