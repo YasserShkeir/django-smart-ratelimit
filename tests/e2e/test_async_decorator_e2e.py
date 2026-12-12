@@ -23,6 +23,8 @@ pytest-asyncio; tests are additionally marked ``asyncio`` to match project
 style.
 """
 
+import time
+
 import pytest
 
 from django.http import HttpResponse, JsonResponse
@@ -357,6 +359,91 @@ class TestAsyncTokenBucketDecorator:
             codes = await aexhaust(heavy, 3, ip="198.51.100.99")
 
         assert codes == [200, 200, 429]
+
+
+# Backends with a native leaky bucket (leaky_bucket_check).
+_LEAKY_BUCKET_BACKENDS = [
+    pytest.param(
+        "database", id="database", marks=pytest.mark.django_db(transaction=True)
+    ),
+    pytest.param("redis", id="redis", marks=skip_without_redis),
+]
+
+_LIMIT_HEADERS = (
+    "X-RateLimit-Limit",
+    "X-RateLimit-Remaining",
+    "X-RateLimit-Reset",
+    "Retry-After",
+    "X-RateLimit-Bucket-Size",
+    "X-RateLimit-Bucket-Remaining",
+)
+
+
+@pytest.mark.parametrize("name", _LEAKY_BUCKET_BACKENDS)
+@pytest.mark.parametrize(
+    "align", [True, False], ids=["clock-aligned", "first-request-aligned"]
+)
+async def test_async_leaky_bucket_headers_match_the_sync_path(name, align):
+    """An async leaky-bucket view sends the sync view's headers.
+
+    It sent its bucket metadata through the token-bucket helper, which reads
+    ``tokens_remaining`` (absent): Remaining was 0 on every response, the
+    Reset came from the period grid whatever RATELIMIT_ALIGN_WINDOW_TO_CLOCK
+    said, Retry-After was the whole period, and Bucket-* headers appeared
+    that the sync path never sends. The clock is frozen so that both runs
+    see the same instant.
+    """
+    from unittest import mock
+
+    from asgiref.sync import sync_to_async
+
+    from django.test import override_settings
+
+    from django_smart_ratelimit import decorator as decorator_module
+
+    now = float(int(time.time()) // 60 * 60 + 30)  # mid-minute: no 5 s nudge
+    sync_ip, async_ip = "198.51.100.120", "198.51.100.121"
+
+    def headers(response):
+        return response.status_code, {
+            h: response.headers.get(h) for h in _LIMIT_HEADERS
+        }
+
+    with (
+        use_backend(name),
+        override_settings(RATELIMIT_ALIGN_WINDOW_TO_CLOCK=align),
+        mock.patch("time.time", return_value=now),
+    ):
+
+        @rate_limit(key="ip", rate="3/m", algorithm="leaky_bucket")
+        def sync_view(_request):
+            return HttpResponse("ok")
+
+        @rate_limit(key="ip", rate="3/m", algorithm="leaky_bucket")
+        async def async_view(_request):
+            return HttpResponse("ok")
+
+        try:
+            sync_side = [
+                headers(await sync_to_async(sync_view)(make_request(ip=sync_ip)))
+                for _ in range(5)
+            ]
+            async_side = [
+                headers(await async_view(make_request(ip=async_ip))) for _ in range(5)
+            ]
+        finally:
+            for ip in (sync_ip, async_ip):
+                decorator_module._reset_time_cache.pop(f"ip:{ip}", None)
+
+    assert [status for status, _ in async_side] == [200, 200, 200, 429, 429]
+    assert [h["X-RateLimit-Remaining"] for _, h in async_side] == [
+        "2",
+        "1",
+        "0",
+        "0",
+        "0",
+    ]
+    assert async_side == sync_side
 
 
 # ---------------------------------------------------------------------------

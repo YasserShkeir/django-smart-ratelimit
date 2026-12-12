@@ -707,6 +707,8 @@ def rate_limit(
                 # off the event loop via sync_to_async, so async views get true
                 # bucket semantics instead of window counting.
                 bucket_metadata: Optional[Dict[str, Any]] = None
+                # Leaky bucket's X-RateLimit-Reset, as the sync path reads it.
+                bucket_reset: Optional[int] = None
                 use_bucket = _algorithm == "token_bucket" or (
                     _algorithm == "leaky_bucket"
                     and hasattr(backend_instance, "leaky_bucket_check")
@@ -727,6 +729,7 @@ def rate_limit(
                                 is_allowed,
                                 bucket_metadata,
                                 remaining,
+                                bucket_reset,
                             ) = await sync_to_async(_run_bucket_check)(
                                 cast(str, _algorithm),
                                 backend_instance,
@@ -800,7 +803,12 @@ def rate_limit(
                             request=_request,
                             response_callback=response_callback,
                         )
-                        if bucket_metadata is not None:
+                        if bucket_metadata is not None and _algorithm == "leaky_bucket":
+                            # The sync path's leaky-bucket headers.
+                            add_rate_limit_headers(
+                                response, limit, remaining, bucket_reset
+                            )
+                        elif bucket_metadata is not None:
                             add_token_bucket_headers(
                                 response,
                                 bucket_metadata,
@@ -825,7 +833,9 @@ def rate_limit(
                 # Add headers. The request was served, so any Retry-After on
                 # this response is the view's business, not the limiter's.
                 if hasattr(response, "headers"):
-                    if bucket_metadata is not None:
+                    if bucket_metadata is not None and _algorithm == "leaky_bucket":
+                        add_rate_limit_headers(response, limit, remaining, bucket_reset)
+                    elif bucket_metadata is not None:
                         add_token_bucket_headers(
                             response,
                             bucket_metadata,
@@ -1017,11 +1027,15 @@ def _run_bucket_check(
     period: int,
     cost: int,
     algorithm_config: Optional[Dict[str, Any]],
-) -> Tuple[bool, Dict[str, Any], int]:
+) -> Tuple[bool, Dict[str, Any], int, Optional[int]]:
     """Run a (synchronous) token/leaky bucket check.
 
-    Returns ``(is_allowed, metadata, remaining)``. Used by the async decorator
-    via ``sync_to_async`` so async views get true bucket semantics.
+    Returns ``(is_allowed, metadata, remaining, reset_time)``. Used by the async
+    decorator via ``sync_to_async`` so async views get true bucket semantics.
+    ``reset_time`` is the leaky bucket's ``X-RateLimit-Reset``, read here, in
+    the same worker thread, as the sync path reads it, so that both paths send
+    the same headers; it is ``None`` for token bucket, whose headers do not
+    use it.
     """
     if algorithm == "leaky_bucket":
         algorithm_instance: Any = LeakyBucketAlgorithm(algorithm_config)
@@ -1029,6 +1043,7 @@ def _run_bucket_check(
             backend_instance, limit_key, limit, period, request_cost=cost
         )
         remaining = int(metadata.get("space_remaining", 0)) if metadata else 0
+        reset_time: Optional[int] = _get_reset_time(backend_instance, limit_key, period)
     else:
         algorithm_instance = TokenBucketAlgorithm(algorithm_config)
         try:
@@ -1040,7 +1055,8 @@ def _run_bucket_check(
                 backend_instance, limit_key, limit, period
             )
         remaining = int(metadata.get("tokens_remaining", 0)) if metadata else 0
-    return is_allowed, metadata, remaining
+        reset_time = None
+    return is_allowed, metadata, remaining, reset_time
 
 
 def _attach_request_context(

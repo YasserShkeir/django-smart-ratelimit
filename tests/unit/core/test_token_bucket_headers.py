@@ -513,6 +513,7 @@ async def test_async_view_does_not_raise_when_bucket_size_is_none():
             True,
             {"tokens_remaining": 4, "bucket_size": None, "refill_rate": 1.0},
             4,
+            None,
         ),
     ):
         response = await view(request)

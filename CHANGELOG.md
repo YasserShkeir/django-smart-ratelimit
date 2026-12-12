@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documentation: links are underlined and secondary text is darker.** Links
   in running text were set apart by colour only, and sidebar section labels
   and code comments sat just under the 4.5:1 contrast minimum.
+- `@rate_limit(algorithm="leaky_bucket")` on an async view (database or Redis
+  backend) sent `X-RateLimit-Remaining: 0` on every response, along with
+  token-bucket headers the sync path does not send (`X-RateLimit-Bucket-*`, a
+  `Retry-After` of the whole period, and an `X-RateLimit-Reset` that ignored
+  `RATELIMIT_ALIGN_WINDOW_TO_CLOCK = False`). It now sends the same headers as
+  a sync view for the same requests.
 
 ## [4.14.1] - 2026-12-12
 

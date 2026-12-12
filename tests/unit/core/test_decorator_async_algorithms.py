@@ -103,19 +103,21 @@ class _FakeBucketBackend:
 
 def test_run_bucket_check_token():
     backend = _FakeBucketBackend()
-    allowed, metadata, remaining = _run_bucket_check(
+    allowed, metadata, remaining, reset_time = _run_bucket_check(
         "token_bucket", backend, "k", 10, 60, 1, None
     )
     assert allowed is True
     assert remaining == 4
     assert metadata["tokens_remaining"] == 4
+    assert reset_time is None
 
 
 def test_run_bucket_check_leaky():
     backend = _FakeBucketBackend()
-    allowed, metadata, remaining = _run_bucket_check(
+    allowed, metadata, remaining, reset_time = _run_bucket_check(
         "leaky_bucket", backend, "k", 10, 60, 1, None
     )
     assert allowed is True
     assert remaining == 7
     assert metadata["space_remaining"] == 7
+    assert isinstance(reset_time, int)
