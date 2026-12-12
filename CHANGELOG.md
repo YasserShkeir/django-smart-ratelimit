@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a sync middleware chain, DRF throttles, the GraphQL integrations) raises
   `KeyGenerationError` instead, saying to use a regular function or an async
   view.
+- `@concurrency_limit` on an async view kept the slot of a request that was
+  cancelled (a client disconnect, a timeout) while the slot was being taken:
+  the acquire's worker thread took it anyway and the result was lost, so the
+  slot stayed taken until `ttl` and the next request could get a 429. Such a
+  slot is now released as soon as the acquire finishes.
 
 ## [4.14.1] - 2026-12-12
 

@@ -19,6 +19,7 @@ a template such as ``"user:{user.id}"``, or a callable). Requires a backend with
 semaphore support (Redis or memory); other backends raise at call time.
 """
 
+import asyncio
 import functools
 import logging
 import uuid
@@ -52,6 +53,24 @@ def _resolve_concurrency_key(
     if generated is None:
         generated = generate_key(key, request, *args, **kwargs)
     return f"concurrency:{generated}"
+
+
+def _release_if_acquired(
+    backend_instance: Any, member: str, acquiring: "asyncio.Future[Tuple[str, bool]]"
+) -> None:
+    """Release the slot an acquire took for a request cancelled meanwhile.
+
+    Called when the acquire's worker thread has finished. The release runs in
+    the event loop's default executor: the request's own thread-sensitive
+    executor may be gone by then.
+    """
+    if acquiring.cancelled() or acquiring.exception() is not None:
+        return
+    limit_key, acquired = acquiring.result()
+    if acquired:
+        acquiring.get_loop().run_in_executor(
+            None, backend_instance.concurrency_release, limit_key, member
+        )
 
 
 def _require_semaphore_backend(backend_instance: Any) -> None:
@@ -117,7 +136,20 @@ def concurrency_limit(
                         limit_key, max_concurrent, ttl, member
                     )
 
-                limit_key, acquired = await sync_to_async(_acquire)()
+                # Cancelling the request does not stop the worker thread, which
+                # takes the slot anyway. Shielded, the acquire's result is not
+                # lost: if the request was cancelled, the slot is released when
+                # the acquire finishes, instead of being held until ``ttl``.
+                acquiring = asyncio.ensure_future(sync_to_async(_acquire)())
+                try:
+                    limit_key, acquired = await asyncio.shield(acquiring)
+                except asyncio.CancelledError:
+                    acquiring.add_done_callback(
+                        functools.partial(
+                            _release_if_acquired, backend_instance, member
+                        )
+                    )
+                    raise
                 if not acquired and block:
                     return _create_rate_limit_response(
                         _OVER_CAPACITY_MESSAGE,
