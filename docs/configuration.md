@@ -109,7 +109,7 @@ RATELIMIT_BACKENDS = [
     {
         'name': 'primary_redis',
         'backend': 'redis',
-        'config': {'host': 'redis-primary.example.com'}
+        'config': {'url': 'redis://redis-primary.example.com:6379/0'}
     },
     {
         'name': 'fallback_memory',
@@ -121,6 +121,10 @@ RATELIMIT_BACKENDS = [
 # Strategy for selecting backend (default: 'first_healthy')
 RATELIMIT_MULTI_BACKEND_STRATEGY = 'first_healthy'
 ```
+
+Give a Redis backend its server as a `url`. Until 5.0 it ignores `host`, `port`,
+`db` and `password` in its `config` (it connects to `RATELIMIT_REDIS` and logs a
+warning); 5.0 will use them.
 
 ## Window Alignment Configuration
 

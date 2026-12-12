@@ -59,6 +59,12 @@ RATELIMIT_REDIS = {
 RATELIMIT_REDIS = {"url": "redis://localhost:6379/0"}
 ```
 
+A Redis backend can also be given its own connection, as a multi backend
+child's `options` or in `RATELIMIT_BACKEND_CONFIG`. Until 5.0 the only
+connection setting it reads there is `url`: `host`, `port`, `db` and `password`
+passed that way are ignored (the backend connects to `RATELIMIT_REDIS` and logs
+a warning once). 5.0 will use them.
+
 ### Async Redis Backend
 
 **Alias**: `async_redis` &nbsp; **Class**: `django_smart_ratelimit.backends.redis_backend.AsyncRedisBackend`
@@ -212,11 +218,15 @@ Each entry needs a `type` (the backend alias) and may supply `options` (alias
 ```python
 # settings.py
 RATELIMIT_MULTI_BACKENDS = [
-    {"name": "primary", "type": "redis", "options": {"host": "localhost", "port": 6379}},
+    {"name": "primary", "type": "redis", "options": {"url": "redis://localhost:6379/0"}},
     {"name": "fallback", "type": "memory", "options": {}},
 ]
 RATELIMIT_MULTI_BACKEND_STRATEGY = "first_healthy"  # default
 ```
+
+Give a Redis child its server as a `url`. Until 5.0, `host`, `port`, `db` and
+`password` in a child's `options` are ignored and every Redis child connects to
+`RATELIMIT_REDIS` (the backend logs a warning); 5.0 will use them.
 
 A child that fails hands the request to the next one. `RATELIMIT_FAIL_OPEN`
 applies only once every child has failed.

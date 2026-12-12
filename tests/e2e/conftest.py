@@ -77,6 +77,9 @@ def _redis_db():
 REDIS_DB = _redis_db()
 # Connection settings for the live Redis, as RATELIMIT_REDIS / redis.Redis kwargs.
 REDIS_CFG = {"host": REDIS_HOST, "port": REDIS_PORT, "db": REDIS_DB}
+# The same server as a url: what a Redis backend reads from its own options (a
+# multi backend child's config). Until 5.0 it ignores host/port/db there.
+REDIS_CFG_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 MONGO_HOST, MONGO_PORT = _host_port("MONGODB_URL", "localhost", 27017)
 MEMCACHED_HOST = os.environ.get("MEMCACHED_HOST", "localhost")
 MEMCACHED_PORT = int(os.environ.get("MEMCACHED_PORT", "11211"))

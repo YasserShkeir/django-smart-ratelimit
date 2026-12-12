@@ -43,6 +43,7 @@ from .conftest import (
     MONGODB,
     REDIS,
     REDIS_CFG,
+    REDIS_CFG_URL,
     exhaust,
     make_request,
     skip_without_mongo,
@@ -689,7 +690,7 @@ def test_multibackend_token_bucket_uses_the_child_bucket():
             {
                 "name": "primary",
                 "backend": REDIS,
-                "config": dict(REDIS_CFG),
+                "config": {"url": REDIS_CFG_URL},
             },
             {"name": "fallback", "backend": MEMORY, "config": {}},
         ],

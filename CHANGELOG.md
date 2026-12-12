@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and `ACCESSIBILITY.md`.
+- **A warning when the Redis backend is given `host`, `port`, `db` or
+  `password`**, such as in a multi backend child's `options` (the docs'
+  example) or `RATELIMIT_BACKEND_CONFIG`. It ignores them and connects to the
+  server in `RATELIMIT_REDIS`, so a "secondary" Redis child is the primary. It
+  still does (changing the connection is left to 5.0), and now logs it once per
+  process, naming the options and the server it uses. A `url` passed the same
+  way works today; the docs' examples use one now.
 
 ## [4.14.0] - 2026-12-11
 
