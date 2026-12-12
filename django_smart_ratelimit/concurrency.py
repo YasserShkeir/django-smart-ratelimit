@@ -30,7 +30,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from .backends import get_backend
 from .decorator import _create_rate_limit_response, _get_request_from_args
-from .key_functions import generate_key
+from .key_functions import _await_key, _is_async_key, generate_key
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +38,19 @@ _OVER_CAPACITY_MESSAGE = "Too many concurrent requests. Please retry shortly."
 
 
 def _resolve_concurrency_key(
-    key: Union[str, Callable], request: Any, args: Any, kwargs: Any
+    key: Union[str, Callable],
+    request: Any,
+    args: Any,
+    kwargs: Any,
+    generated: Optional[str] = None,
 ) -> str:
-    """Resolve the concurrency key the same way the rate-limit decorator does."""
-    generated = generate_key(key, request, *args, **kwargs)
+    """Resolve the concurrency key the same way the rate-limit decorator does.
+
+    ``generated`` is the key an ``async def`` key function returned, already
+    awaited.
+    """
+    if generated is None:
+        generated = generate_key(key, request, *args, **kwargs)
     return f"concurrency:{generated}"
 
 
@@ -76,6 +85,9 @@ def concurrency_limit(
         response_callback: Optional ``(request) -> HttpResponse`` for the 429.
     """
 
+    # An ``async def`` key is awaited on the event loop (async views only).
+    key_is_async = _is_async_key(key)
+
     def decorator(func: Callable) -> Callable:
         if iscoroutinefunction(func):
 
@@ -88,12 +100,19 @@ def concurrency_limit(
                 backend_instance: Any = get_backend(backend)
                 _require_semaphore_backend(backend_instance)
                 member = uuid.uuid4().hex
+                awaited_key = (
+                    await _await_key(key, request, *args, **kwargs)
+                    if key_is_async
+                    else None
+                )
 
                 # The key resolves in the acquire's worker thread: a user key
                 # (the lazy request.user) may query the ORM, which Django
                 # forbids on the event loop.
                 def _acquire() -> Tuple[str, bool]:
-                    limit_key = _resolve_concurrency_key(key, request, args, kwargs)
+                    limit_key = _resolve_concurrency_key(
+                        key, request, args, kwargs, awaited_key
+                    )
                     return limit_key, backend_instance.concurrency_acquire(
                         limit_key, max_concurrent, ttl, member
                     )

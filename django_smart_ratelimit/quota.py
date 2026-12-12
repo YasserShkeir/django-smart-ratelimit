@@ -30,7 +30,7 @@ from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.utils import timezone
 
 from .decorator import _create_rate_limit_response, _get_request_from_args
-from .key_functions import generate_key
+from .key_functions import _await_key, _is_async_key, generate_key
 
 logger = logging.getLogger(__name__)
 
@@ -174,8 +174,14 @@ def quota(
         response_callback: Optional ``(request) -> HttpResponse`` for the 429.
     """
 
-    def _resolve(request: Any, args: Any, kwargs: Any) -> Tuple[str, int]:
-        generated = generate_key(key, request, *args, **kwargs)
+    # An ``async def`` key is awaited on the event loop (async views only).
+    key_is_async = _is_async_key(key)
+
+    def _resolve(
+        request: Any, args: Any, kwargs: Any, generated: Optional[str] = None
+    ) -> Tuple[str, int]:
+        if generated is None:
+            generated = generate_key(key, request, *args, **kwargs)
         req_cost = cost(request) if callable(cost) else cost
         return f"quota:{generated}", int(req_cost)
 
@@ -188,11 +194,17 @@ def quota(
                 if request is None:
                     return await func(*args, **kwargs)
 
+                awaited_key = (
+                    await _await_key(key, request, *args, **kwargs)
+                    if key_is_async
+                    else None
+                )
+
                 # The key and cost resolve in the quota's worker thread: a user
                 # key (the lazy request.user) may query the ORM, which Django
                 # forbids on the event loop.
                 def _consume() -> Tuple[bool, Dict[str, Any]]:
-                    quota_key, req_cost = _resolve(request, args, kwargs)
+                    quota_key, req_cost = _resolve(request, args, kwargs, awaited_key)
                     return consume_quota(quota_key, limit, period, scope, req_cost)
 
                 allowed, _ = await sync_to_async(_consume)()

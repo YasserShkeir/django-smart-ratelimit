@@ -27,7 +27,7 @@ from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate, validate_rate_config
 from .context import RateLimitContext
 from .exceptions import BackendError, KeyGenerationError
-from .key_functions import generate_key
+from .key_functions import _await_key, _is_async_key, generate_key
 from .messages import ERROR_RATE_LIMIT_EXCEEDED
 from .performance import get_metrics
 from .pipeline import (
@@ -594,6 +594,10 @@ def rate_limit(
             if algorithm in _WINDOW_ALGORITHMS
             else None
         )
+        # On async views, an ``async def`` key is awaited on the event loop;
+        # in a worker thread, calling it would only create its coroutine. On
+        # sync views, generate_key() rejects it with KeyGenerationError.
+        key_is_async = _is_async_key(key)
 
         if iscoroutinefunction(func):
 
@@ -665,6 +669,12 @@ def rate_limit(
                 if check_window_algorithm is not None:
                     check_window_algorithm(backend_instance)
 
+                awaited_key = (
+                    await _await_key(key, _request, *args, **kwargs)
+                    if key_is_async
+                    else None
+                )
+
                 # Resolve key + rate + cost + adaptive in one place (v3 pipeline),
                 # then per-user tiers/overrides (no-op unless
                 # RATELIMIT_USE_USER_TIERS; skipped when adaptive owns the limit).
@@ -681,6 +691,7 @@ def rate_limit(
                         kwargs=kwargs,
                         adaptive=adaptive,
                         cost=cost,
+                        generated_key=awaited_key,
                     )
                     key_, limit_, period_ = (
                         resolved.key,
@@ -695,7 +706,9 @@ def rate_limit(
 
                 # KeyGenerationError (a configuration error) propagates so
                 # callers fix it.
-                if _resolution_needs_thread(key, _rate, cost, adaptive, _settings):
+                if _resolution_needs_thread(
+                    None if key_is_async else key, _rate, cost, adaptive, _settings
+                ):
                     limit_key, limit, period, request_cost = await sync_to_async(
                         _resolve_limit
                     )()
@@ -1572,7 +1585,11 @@ def aratelimit(
 
         # A user key (the lazy request.user) or a callable may query the ORM,
         # which Django forbids on the event loop: those resolve in a thread.
-        resolve_in_thread = _resolution_needs_thread(key, rate)
+        # An ``async def`` key is awaited on the event loop instead.
+        key_is_async = _is_async_key(key)
+        resolve_in_thread = _resolution_needs_thread(
+            None if key_is_async else key, rate
+        )
 
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -1592,6 +1609,11 @@ def aratelimit(
 
             rate_str = rate if rate is not None else current.default_limit
             backend_instance = get_async_backend(backend)
+            awaited_key = (
+                await _await_key(key, request, *args, **kwargs)
+                if key_is_async
+                else None
+            )
 
             # A key or rate that cannot be resolved raises; it used to serve
             # the request with no limit. An empty key is still accepted here
@@ -1604,6 +1626,7 @@ def aratelimit(
                     args=args,
                     kwargs=kwargs,
                     validate_key=False,
+                    generated_key=awaited_key,
                 )
 
             if resolve_in_thread:

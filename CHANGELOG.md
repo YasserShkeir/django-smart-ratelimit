@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Retry-After` of the whole period, and an `X-RateLimit-Reset` that ignored
   `RATELIMIT_ALIGN_WINDOW_TO_CLOCK = False`). It now sends the same headers as
   a sync view for the same requests.
+- **A key function defined with `async def` limited nothing.** It was called
+  but never awaited, and the coroutine's repr, different on every request,
+  became the key: six concurrent requests at `2/m` all got a 200, and Python
+  warned that the coroutine was never awaited. On async views, `@rate_limit`,
+  `@aratelimit`, `@concurrency_limit`, `@quota` and the middleware's
+  `KEY_FUNCTION` now await it on the event loop. Synchronous code (sync views,
+  a sync middleware chain, DRF throttles, the GraphQL integrations) raises
+  `KeyGenerationError` instead, saying to use a regular function or an async
+  view.
 
 ## [4.14.1] - 2026-12-12
 

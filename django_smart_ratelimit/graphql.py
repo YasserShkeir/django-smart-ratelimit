@@ -58,10 +58,13 @@ def _check_rate(request: Any, key_value: str, rate: str, cost: int = 1) -> bool:
     return backend_hit(get_backend(), key, period, limit, max(1, cost)).allowed
 
 
-def _client_key(request: Any) -> str:
-    from .key_functions import get_ip_key
+def _client_key(request: Any, key: Optional[Callable[[Any], str]] = None) -> str:
+    """The client's key: ``key(request)``, or by default the client IP."""
+    from .key_functions import generate_key, get_ip_key
 
-    return get_ip_key(request)
+    # generate_key() rejects an async key function, which cannot be awaited
+    # here, instead of keying every request on a new coroutine.
+    return generate_key(key, request) if key else get_ip_key(request)
 
 
 class GrapheneRateLimitMiddleware:
@@ -91,7 +94,7 @@ class GrapheneRateLimitMiddleware:
         """Limit the top-level operation, then delegate to the next resolver."""
         if root is None:
             request = _request_from_context(getattr(info, "context", None))
-            key_value = self.key(request) if self.key else _client_key(request)
+            key_value = _client_key(request, self.key)
             cost = 1
             if self.complexity_cost:
                 query = getattr(getattr(info, "operation", None), "loc", None)
@@ -130,7 +133,7 @@ def make_strawberry_extension(
         def on_operation(self) -> Any:
             context = getattr(self.execution_context, "context", None)
             request = _request_from_context(context)
-            key_value = key(request) if key else _client_key(request)
+            key_value = _client_key(request, key)
             if not _check_rate(request, key_value, rate):
                 raise GraphQLRateLimitExceeded(
                     "GraphQL rate limit exceeded. Try again later."

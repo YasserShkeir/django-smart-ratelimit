@@ -18,7 +18,7 @@ from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate
 from .decorator import get_exception_handler
 from .exceptions import BackendError, RateLimitException
-from .key_functions import get_ip_key
+from .key_functions import _await_key, _is_async_key, generate_key, get_ip_key
 from .utils import (
     HttpResponseTooManyRequests,
     add_rate_limit_headers,
@@ -83,6 +83,9 @@ class RateLimitMiddleware:
         self.key_function = self._load_key_function(
             middleware_config.get("KEY_FUNCTION")
         )
+        # An ``async def`` KEY_FUNCTION is awaited on the async path; the sync
+        # path rejects it with KeyGenerationError.
+        self.key_function_is_async = _is_async_key(self.key_function)
         self.block = middleware_config.get("BLOCK", True)
         self.skip_paths = middleware_config.get("SKIP_PATHS", [])
         self.rate_limits = middleware_config.get("RATE_LIMITS", {})
@@ -145,12 +148,15 @@ class RateLimitMiddleware:
             return get_ip_key(request)
         return get_ip_key(request)
 
-    def _resolve_request_limit(self, request: HttpRequest) -> Tuple[str, str, bool]:
+    def _resolve_request_limit(
+        self, request: HttpRequest, base_key: Optional[str] = None
+    ) -> Tuple[str, str, bool]:
         """Return ``(rate, key, block)`` for a request.
 
         A matching database-backed ``RateLimitRule`` (when
         ``RATELIMIT_USE_DYNAMIC_RULES`` is on) takes precedence over the static
-        ``RATE_LIMITS`` / ``DEFAULT_RATE`` configuration.
+        ``RATE_LIMITS`` / ``DEFAULT_RATE`` configuration. ``base_key`` is the
+        key an ``async def`` KEY_FUNCTION returned, already awaited.
         """
         if self.use_dynamic_rules:
             from .rules import rule_engine
@@ -163,7 +169,8 @@ class RateLimitMiddleware:
                 )
 
         rate = get_rate_for_path(request.path, self.rate_limits, self.default_rate)
-        base_key = self.key_function(request)
+        if base_key is None:
+            base_key = generate_key(self.key_function, request)
         if rate != self.default_rate:
             key = f"{base_key}:{request.path.strip('/')}"
         else:
@@ -424,15 +431,24 @@ class RateLimitMiddleware:
         # the ORM, which Django forbids from async code: those run in a thread.
         # The default IP key reads only the request and resolves inline, so the
         # common configuration does not funnel every request through the one
-        # thread-sensitive worker thread.
+        # thread-sensitive worker thread. An ``async def`` KEY_FUNCTION is
+        # awaited here, on the event loop (also when a dynamic rule then
+        # supplies the key instead).
+        base_key = (
+            await _await_key(self.key_function, request)
+            if self.key_function_is_async
+            else None
+        )
         if (
-            self.key_function is default_key_function
+            (self.key_function_is_async or self.key_function is default_key_function)
             and not self.use_dynamic_rules
             and not self.use_user_tiers
         ):
-            rate, key, block = self._resolve_request_limit(request)
+            rate, key, block = self._resolve_request_limit(request, base_key)
         else:
-            rate, key, block = await sync_to_async(self._resolve_request_limit)(request)
+            rate, key, block = await sync_to_async(self._resolve_request_limit)(
+                request, base_key
+            )
         limit, period = parse_rate(rate)
 
         # Check rate limit

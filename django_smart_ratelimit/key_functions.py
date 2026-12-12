@@ -7,11 +7,16 @@ and ensure consistent behavior.
 """
 
 import hashlib
+import inspect
 import logging
 from typing import Any, Callable, List, Optional, Union
 
+from asgiref.sync import iscoroutinefunction
+
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
+
+from .exceptions import KeyGenerationError
 
 logger = logging.getLogger(__name__)
 
@@ -369,9 +374,20 @@ def generate_key(
 
     Raises:
         ImproperlyConfigured: If key type is invalid
+        KeyGenerationError: If the key function is asynchronous, which this
+            synchronous function cannot await
     """
     if callable(key):
-        return key(request, *args, **kwargs)
+        generated = key(request, *args, **kwargs)
+        if not isinstance(generated, str) and inspect.isawaitable(generated):
+            if inspect.iscoroutine(generated):
+                generated.close()  # no "coroutine was never awaited" warning
+            raise KeyGenerationError(
+                f"Key function {key!r} is asynchronous, and this synchronous "
+                "code path cannot await it. Use a regular function, or an "
+                "async view (async def), where async key functions are awaited."
+            )
+        return generated
 
     if isinstance(key, str):
         # Handle common key patterns
@@ -413,3 +429,26 @@ def generate_key(
             return key
 
     raise ImproperlyConfigured(f"Invalid key type: {type(key)}")
+
+
+def _is_async_key(key: Any) -> bool:
+    """Whether ``key`` is a key function defined with ``async def``.
+
+    Also true for a ``functools.partial`` of one and for an object whose
+    ``__call__`` is ``async def``.
+    """
+    return callable(key) and (
+        iscoroutinefunction(key) or iscoroutinefunction(getattr(key, "__call__", None))
+    )
+
+
+async def _await_key(key: Any, request: HttpRequest, *args: Any, **kwargs: Any) -> str:
+    """Call an ``async def`` key function and await its key, on the event loop.
+
+    The async decorators and middleware call this for :func:`_is_async_key`
+    keys instead of :func:`generate_key`, which may run in a worker thread
+    that cannot await. ``None`` becomes ``""``, the empty key, which the
+    callers that validate keys reject.
+    """
+    generated = await key(request, *args, **kwargs)
+    return "" if generated is None else generated
