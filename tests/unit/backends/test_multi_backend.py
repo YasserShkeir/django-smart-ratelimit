@@ -558,3 +558,143 @@ def test_fail_open_applies_once_every_child_failed():
         assert backend.hit("multi:all-down", 60, 1).allowed is True
     finally:
         backend.shutdown()
+
+
+def test_token_bucket_runs_on_the_children():
+    """algorithm="token_bucket" on the multi backend uses a child's bucket.
+
+    The multi backend had no token_bucket_check, so the decorator fell back to
+    window counting (a 1/m view with bucket_size=5 let one request through)
+    and logged an error on every request.
+    """
+    backend = MultiBackend(**_TWO_MEMORY)
+    try:
+        checks = [
+            backend.token_bucket_check("multi:tb", 5, 0, 5, 1)[0] for _ in range(6)
+        ]
+        assert checks == [True] * 5 + [False]
+        assert backend.token_bucket_info("multi:tb", 5, 0)["tokens_remaining"] == 0
+        # The first child supports it, so the second is never used.
+        (_, first), (_, second) = backend.backends
+        assert len(first._token_buckets) == 1
+        assert len(second._token_buckets) == 0
+    finally:
+        backend.shutdown()
+
+
+def test_token_bucket_skips_a_child_without_one():
+    """A child that has no token bucket is skipped, not marked unhealthy."""
+    from django_smart_ratelimit.backends.factory import BackendFactory
+    from django_smart_ratelimit.backends.memory import MemoryBackend
+
+    no_bucket = MockBackend()
+    with patch.object(BackendFactory, "create_backend") as create:
+        create.side_effect = [no_bucket, MemoryBackend()]
+        backend = MultiBackend(
+            backends=[
+                {"name": "no-bucket", "backend": "mock.Backend"},
+                {"name": "memory", "backend": "mock.Backend"},
+            ],
+            health_check_interval=3600,
+        )
+    try:
+        assert backend.token_bucket_check("multi:tb2", 2, 0, 2, 1)[0] is True
+        assert backend._backend_health[id(no_bucket)] is True
+    finally:
+        backend.shutdown()
+
+
+def test_token_bucket_unsupported_by_every_child_says_so():
+    """With no child able to do it, NotImplementedError reaches the caller.
+
+    The algorithm then uses its generic path; the call does not fail open.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [MockBackend()]
+            backend = MultiBackend(
+                backends=[{"name": "no-bucket", "backend": "mock.Backend"}],
+                health_check_interval=3600,
+            )
+    try:
+        with pytest.raises(NotImplementedError):
+            backend.token_bucket_check("multi:tb3", 2, 0, 2, 1)
+    finally:
+        backend.shutdown()
+
+
+@pytest.mark.parametrize("fail_open", [True, False])
+def test_bucket_child_down_counts_in_windows_on_the_healthy_child(fail_open):
+    """The only child with a bucket is down and another child is healthy.
+
+    The bucket call says it cannot run (NotImplementedError), so the caller
+    counts in windows on the healthy child, as 4.14 did, instead of failing
+    open (no limit) or closed (every request refused) here. The down child is
+    not retried on every call.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+    from django_smart_ratelimit.backends.memory import MemoryBackend
+
+    class DownBucket(MemoryBackend):
+        calls = 0
+
+        def token_bucket_check(self, *args, **kwargs):
+            type(self).calls += 1
+            raise ConnectionError("bucket server down")
+
+    down = DownBucket()
+    no_bucket = MockBackend()
+    with override_settings(RATELIMIT_FAIL_OPEN=fail_open):
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [down, no_bucket]
+            backend = MultiBackend(
+                backends=[
+                    {"name": "bucket", "backend": "mock.Backend"},
+                    {"name": "no-bucket", "backend": "mock.Backend"},
+                ],
+                health_check_interval=3600,
+            )
+    try:
+        for _ in range(3):
+            with pytest.raises(NotImplementedError):
+                backend.token_bucket_check("multi:tb-down", 2, 0, 2, 1)
+        # Tried once, then marked unhealthy and left alone.
+        assert DownBucket.calls == 1
+        # The healthy child still counts the window.
+        assert [backend.hit("multi:tb-down", 60, 2).allowed for _ in range(3)] == [
+            True,
+            True,
+            False,
+        ]
+    finally:
+        backend.shutdown()
+
+
+def test_not_implemented_outside_the_token_bucket_is_still_a_failure():
+    """Only the token bucket calls skip a child that lacks them.
+
+    For any other call a child's NotImplementedError (the async Redis
+    backend's sync methods raise it) is a failure, as it always was: the child
+    is marked unhealthy, and fail-open applies once every child failed, rather
+    than the error reaching @rate_limit as a 500.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    class AsyncOnly(MockBackend):
+        def hit(self, key, period, limit, cost=1):
+            raise NotImplementedError("Use ahit")
+
+    child = AsyncOnly()
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend", side_effect=[child]):
+            backend = MultiBackend(
+                backends=[{"name": "async-only", "backend": "mock.Backend"}],
+                health_check_interval=3600,
+            )
+    try:
+        assert backend.hit("multi:not-implemented", 60, 1).allowed is True
+        assert backend._backend_health[id(child)] is False
+    finally:
+        backend.shutdown()

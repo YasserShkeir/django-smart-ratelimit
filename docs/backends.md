@@ -59,6 +59,12 @@ RATELIMIT_REDIS = {
 RATELIMIT_REDIS = {"url": "redis://localhost:6379/0"}
 ```
 
+A Redis backend can also be given its own connection, as a multi backend
+child's `options` or in `RATELIMIT_BACKEND_CONFIG`. Until 5.0 the only
+connection setting it reads there is `url`: `host`, `port`, `db` and `password`
+passed that way are ignored (the backend connects to `RATELIMIT_REDIS` and logs
+a warning once). 5.0 will use them.
+
 ### Async Redis Backend
 
 **Alias**: `async_redis` &nbsp; **Class**: `django_smart_ratelimit.backends.redis_backend.AsyncRedisBackend`
@@ -107,6 +113,12 @@ Uses MongoDB Time-To-Live (TTL) collections.
 
 - Pros: distributed, automatic cleanup via TTL.
 - Cons: slower than Redis. Requires `pymongo` (`pip install django-smart-ratelimit[mongodb]`).
+
+`token_bucket` runs as one atomic update per request, which needs MongoDB 4.2
+or later. A server that refuses that update (an older MongoDB, or a
+MongoDB-compatible service without update pipelines) makes the backend log a
+warning and count `token_bucket` in windows, as before 4.15, whatever
+`RATELIMIT_FAIL_OPEN` says; it tries the update again a minute later.
 
 Connection options are read from `RATELIMIT_MONGODB`:
 
@@ -206,14 +218,19 @@ Each entry needs a `type` (the backend alias) and may supply `options` (alias
 ```python
 # settings.py
 RATELIMIT_MULTI_BACKENDS = [
-    {"name": "primary", "type": "redis", "options": {"host": "localhost", "port": 6379}},
+    {"name": "primary", "type": "redis", "options": {"url": "redis://localhost:6379/0"}},
     {"name": "fallback", "type": "memory", "options": {}},
 ]
 RATELIMIT_MULTI_BACKEND_STRATEGY = "first_healthy"  # default
 ```
 
+Give a Redis child its server as a `url`. Until 5.0, `host`, `port`, `db` and
+`password` in a child's `options` are ignored and every Redis child connects to
+`RATELIMIT_REDIS` (the backend logs a warning); 5.0 will use them.
+
 A child that fails hands the request to the next one. `RATELIMIT_FAIL_OPEN`
 applies only once every child has failed.
+`token_bucket` runs on the first child that supports it.
 
 ## Backend Names as Enums
 
@@ -275,3 +292,8 @@ A backend without its own `hit` keeps working: the default calls `incr` (once
 per unit of cost), which records rejected requests too, as before. The
 `django_smart_ratelimit` logger warns once per backend class when that
 happens.
+
+For `algorithm="token_bucket"`, implement `token_bucket_check` (atomically) and
+`token_bucket_info`. Without them, a backend that implements `get` and `set`
+gets a generic bucket kept with those, which is not atomic across processes;
+a backend with neither counts token-bucket views in windows.

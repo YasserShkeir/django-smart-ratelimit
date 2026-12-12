@@ -211,3 +211,78 @@ async def test_async_decorator_user_key_resolves_off_the_event_loop():
     request.user = lazy_db_user()
     assert (await view(request)).status_code == 200
     assert "concurrency:user:7" not in backend._concurrency
+
+
+# ---------------------------------------------------------------------------
+# A request cancelled while its acquire runs does not keep the slot.
+# ---------------------------------------------------------------------------
+
+
+def _redis_key(backend, limit_key):
+    from django_smart_ratelimit.backends.utils import normalize_key
+
+    return normalize_key(f"{limit_key}:concurrency", backend.key_prefix)
+
+
+def _holders(backend, limit_key):
+    """How many slots ``limit_key`` holds in ``backend``'s store."""
+    if isinstance(backend, MemoryBackend):
+        return len(backend._concurrency.get(limit_key, {}))
+    return backend.redis.zcard(_redis_key(backend, limit_key))
+
+
+@pytest.mark.parametrize(
+    "backend_name",
+    ["memory", pytest.param("redis", marks=skip_without_redis)],
+)
+async def test_cancelled_acquire_releases_its_slot(backend_name):
+    """A request cancelled while acquiring gives back the slot it took.
+
+    The acquire runs in a worker thread, which finishes even when the request
+    is cancelled meanwhile. Its result was lost with the request, so the slot
+    stayed taken until ``ttl`` (60 s here) and the next request got a 429.
+    """
+    import asyncio
+    from unittest import mock
+
+    clear_backend_cache()
+    backend = get_backend(backend_name)
+    key = "cancelled-acquire:%s" % uuid.uuid4().hex
+    limit_key = f"concurrency:{key}"
+    took_slot, finish = threading.Event(), threading.Event()
+    real_acquire = backend.concurrency_acquire
+
+    def slow_acquire(*args):
+        acquired = real_acquire(*args)
+        took_slot.set()
+        finish.wait(timeout=5)  # still in the worker thread when cancelled
+        return acquired
+
+    @concurrency_limit(key=key, max_concurrent=1, ttl=60, backend=backend_name)
+    async def view(_request):
+        return HttpResponse("ok")
+
+    try:
+        with mock.patch.object(backend, "concurrency_acquire", slow_acquire):
+            first = asyncio.ensure_future(view(_req()))
+            for _ in range(500):
+                if took_slot.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert _holders(backend, limit_key) == 1
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            finish.set()  # the worker thread completes the acquire
+
+        for _ in range(200):
+            if not _holders(backend, limit_key):
+                break
+            await asyncio.sleep(0.01)
+        assert _holders(backend, limit_key) == 0
+        assert (await view(_req())).status_code == 200
+    finally:
+        finish.set()
+        if backend_name == "redis":
+            backend.redis.delete(_redis_key(backend, limit_key))
+        clear_backend_cache()

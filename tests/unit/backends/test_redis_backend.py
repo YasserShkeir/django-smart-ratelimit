@@ -64,6 +64,83 @@ class RedisBackendTests(TestCase):
             finally:
                 reset_settings()
 
+    @override_settings(RATELIMIT_REDIS={"host": "10.0.0.1", "port": 6379, "db": 0})
+    def test_ignored_connection_options_are_warned_about_once(self):
+        """host/port/db/password passed to the backend are unused: say so, once.
+
+        A multi backend child's ``options`` (the docs' example) and
+        RATELIMIT_BACKEND_CONFIG pass them; the backend connects to
+        RATELIMIT_REDIS without a word. The connection stays as it is in 4.x.
+        """
+        from django_smart_ratelimit.backends import redis_backend
+
+        with patch.object(redis_backend, "_warned_connection_options", set()):
+            with patch.object(redis_backend, "logger") as logger:
+                backend = self.RedisBackend(
+                    host="10.0.0.9", port=6400, db=3, password="s3cret"
+                )
+                # Built again (another multi backend, a cleared cache): no repeat.
+                self.RedisBackend(host="10.0.0.9", port=6400, db=3, password="s3cret")
+                self.RedisBackend(host="10.0.0.8")
+                self.RedisBackend(url="redis://10.0.0.7:6379/0", host="10.0.0.7")
+                self.RedisBackend()
+
+        kwargs = backend._pool.connection_kwargs
+        self.assertEqual(
+            (kwargs["host"], kwargs["port"], kwargs["db"]), ("10.0.0.1", 6379, 0)
+        )
+        self.assertEqual(logger.warning.call_count, 2)
+        first = logger.warning.call_args_list[0]
+        message = first.args[0] % first.args[1:]
+        for part in (
+            "host='10.0.0.9', port=6400, db=3, password=...",
+            "RATELIMIT_REDIS: 10.0.0.1:6379/0",
+            "{'url': 'redis://:<password>@10.0.0.9:6400/3'}",
+            "5.0",
+        ):
+            self.assertIn(part, message)
+        self.assertNotIn("s3cret", message)
+        second = logger.warning.call_args_list[1]
+        self.assertIn("host='10.0.0.8'", second.args[0] % second.args[1:])
+
+    @override_settings(RATELIMIT_REDIS={"host": "10.0.0.1", "port": 6379, "db": 0})
+    def test_options_equal_to_the_ones_in_use_are_not_warned_about(self):
+        """Passing the server RATELIMIT_REDIS already names changes nothing."""
+        from django_smart_ratelimit.backends import redis_backend
+
+        with patch.object(redis_backend, "_warned_connection_options", set()):
+            with patch.object(redis_backend, "logger") as logger:
+                self.RedisBackend(host="10.0.0.1", port="6379", db=0)
+                self.assertEqual(logger.warning.call_count, 0)
+                self.RedisBackend(host="10.0.0.1", port=6380)
+        message = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+        self.assertIn("(port=6380)", message)
+        self.assertNotIn("host=", message)
+
+    @override_settings(RATELIMIT_REDIS={"url": "redis://10.9.9.9:6379/0"})
+    def test_options_equal_to_the_url_in_use_are_not_warned_about(self):
+        from django_smart_ratelimit.backends import redis_backend
+
+        with patch.object(redis_backend, "_warned_connection_options", set()):
+            with patch.object(redis_backend, "logger") as logger:
+                self.RedisBackend(host="10.9.9.9", port=6379, db=0)
+                self.assertEqual(logger.warning.call_count, 0)
+                self.RedisBackend(host="10.9.9.9", db=4)
+        message = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+        self.assertIn("(db=4)", message)
+
+    @override_settings(RATELIMIT_REDIS={"url": "redis://user:pw@redis.internal:6380/2"})
+    def test_ignored_options_warning_names_the_url_without_credentials(self):
+        from django_smart_ratelimit.backends import redis_backend
+
+        with patch.object(redis_backend, "_warned_connection_options", set()):
+            with patch.object(redis_backend, "logger") as logger:
+                self.RedisBackend(port=6400)
+        call = logger.warning.call_args
+        message = call.args[0] % call.args[1:]
+        self.assertIn("RATELIMIT_REDIS: redis://redis.internal:6380/2.", message)
+        self.assertNotIn("user:pw", message)
+
     def test_redis_backend_initialization_no_redis_module(self):
         """Test Redis backend initialization when redis module is not available."""
         with patch("django_smart_ratelimit.backends.redis_backend.redis", None):

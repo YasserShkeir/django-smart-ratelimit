@@ -68,3 +68,18 @@ is `aratelimit`.
 django-smart-ratelimit's `@ratelimit` does not accept `django-ratelimit`'s
 `method` or `group` arguments. Use `skip_if=` to scope by request method, for
 example `skip_if=lambda req: req.method == "GET"`.
+
+`RATELIMIT_IPV4_MASK` and `RATELIMIT_IPV6_MASK` work as in django-ratelimit
+(since 4.15.0): the client's network address under the mask replaces its
+address in IP keys. The IPv6 default differs: django-ratelimit's is 64, this
+library's is 128 (every address counted apart). To keep django-ratelimit's
+behaviour, set it:
+
+```python
+RATELIMIT_IPV6_MASK = 64
+```
+
+One more difference: an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`) gets
+the IPv4 mask here, where django-ratelimit applies the IPv6 mask (under a /64,
+every such client shares the network `::`). See
+[IP network masks](configuration.md#ip-network-masks).

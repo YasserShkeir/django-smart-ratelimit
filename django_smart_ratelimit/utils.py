@@ -120,8 +120,10 @@ def is_exempt_request(
 
     if exempt_ips:
         from .auth_utils import _ip_in_network
+        from .policy import get_client_ip
 
-        client_ip = get_ip_key(request).replace("ip:", "")
+        # The client's own address, not its masked network address.
+        client_ip = get_client_ip(request)
         for exempt_ip in exempt_ips:
             if "/" in exempt_ip:
                 if _ip_in_network(client_ip, exempt_ip):

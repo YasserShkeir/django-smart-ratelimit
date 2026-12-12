@@ -27,7 +27,12 @@ from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate, validate_rate_config
 from .context import RateLimitContext
 from .exceptions import BackendError, KeyGenerationError
-from .key_functions import generate_key
+from .key_functions import (
+    _await_key,
+    _is_async_key,
+    _reject_async_key_on_sync_view,
+    generate_key,
+)
 from .messages import ERROR_RATE_LIMIT_EXCEEDED
 from .performance import get_metrics
 from .pipeline import (
@@ -594,6 +599,12 @@ def rate_limit(
             if algorithm in _WINDOW_ALGORITHMS
             else None
         )
+        # On async views, an ``async def`` key is awaited on the event loop;
+        # in a worker thread, calling it would only create its coroutine. On
+        # a sync view it is refused here, when the view is decorated.
+        key_is_async = _is_async_key(key)
+        if key_is_async and not iscoroutinefunction(func):
+            _reject_async_key_on_sync_view(key, "@rate_limit")
 
         if iscoroutinefunction(func):
 
@@ -665,6 +676,12 @@ def rate_limit(
                 if check_window_algorithm is not None:
                     check_window_algorithm(backend_instance)
 
+                awaited_key = (
+                    await _await_key(key, _request, *args, **kwargs)
+                    if key_is_async
+                    else None
+                )
+
                 # Resolve key + rate + cost + adaptive in one place (v3 pipeline),
                 # then per-user tiers/overrides (no-op unless
                 # RATELIMIT_USE_USER_TIERS; skipped when adaptive owns the limit).
@@ -681,6 +698,7 @@ def rate_limit(
                         kwargs=kwargs,
                         adaptive=adaptive,
                         cost=cost,
+                        generated_key=awaited_key,
                     )
                     key_, limit_, period_ = (
                         resolved.key,
@@ -695,7 +713,9 @@ def rate_limit(
 
                 # KeyGenerationError (a configuration error) propagates so
                 # callers fix it.
-                if _resolution_needs_thread(key, _rate, cost, adaptive, _settings):
+                if _resolution_needs_thread(
+                    None if key_is_async else key, _rate, cost, adaptive, _settings
+                ):
                     limit_key, limit, period, request_cost = await sync_to_async(
                         _resolve_limit
                     )()
@@ -707,6 +727,8 @@ def rate_limit(
                 # off the event loop via sync_to_async, so async views get true
                 # bucket semantics instead of window counting.
                 bucket_metadata: Optional[Dict[str, Any]] = None
+                # Leaky bucket's X-RateLimit-Reset, as the sync path reads it.
+                bucket_reset: Optional[int] = None
                 use_bucket = _algorithm == "token_bucket" or (
                     _algorithm == "leaky_bucket"
                     and hasattr(backend_instance, "leaky_bucket_check")
@@ -727,6 +749,7 @@ def rate_limit(
                                 is_allowed,
                                 bucket_metadata,
                                 remaining,
+                                bucket_reset,
                             ) = await sync_to_async(_run_bucket_check)(
                                 cast(str, _algorithm),
                                 backend_instance,
@@ -737,7 +760,14 @@ def rate_limit(
                                 algorithm_config,
                             )
                         except Exception as exc:  # pragma: no cover - defensive
-                            logger.error(
+                            # NotImplementedError: the backend cannot run the
+                            # bucket now (see the sync path); expected.
+                            log = (
+                                logger.debug
+                                if isinstance(exc, NotImplementedError)
+                                else logger.error
+                            )
+                            log(
                                 "Async %s algorithm failed: %s; falling back to "
                                 "window limiting.",
                                 _algorithm,
@@ -800,7 +830,12 @@ def rate_limit(
                             request=_request,
                             response_callback=response_callback,
                         )
-                        if bucket_metadata is not None:
+                        if bucket_metadata is not None and _algorithm == "leaky_bucket":
+                            # The sync path's leaky-bucket headers.
+                            add_rate_limit_headers(
+                                response, limit, remaining, bucket_reset
+                            )
+                        elif bucket_metadata is not None:
                             add_token_bucket_headers(
                                 response,
                                 bucket_metadata,
@@ -825,7 +860,9 @@ def rate_limit(
                 # Add headers. The request was served, so any Retry-After on
                 # this response is the view's business, not the limiter's.
                 if hasattr(response, "headers"):
-                    if bucket_metadata is not None:
+                    if bucket_metadata is not None and _algorithm == "leaky_bucket":
+                        add_rate_limit_headers(response, limit, remaining, bucket_reset)
+                    elif bucket_metadata is not None:
                         add_token_bucket_headers(
                             response,
                             bucket_metadata,
@@ -1017,11 +1054,15 @@ def _run_bucket_check(
     period: int,
     cost: int,
     algorithm_config: Optional[Dict[str, Any]],
-) -> Tuple[bool, Dict[str, Any], int]:
+) -> Tuple[bool, Dict[str, Any], int, Optional[int]]:
     """Run a (synchronous) token/leaky bucket check.
 
-    Returns ``(is_allowed, metadata, remaining)``. Used by the async decorator
-    via ``sync_to_async`` so async views get true bucket semantics.
+    Returns ``(is_allowed, metadata, remaining, reset_time)``. Used by the async
+    decorator via ``sync_to_async`` so async views get true bucket semantics.
+    ``reset_time`` is the leaky bucket's ``X-RateLimit-Reset``, read here, in
+    the same worker thread, as the sync path reads it, so that both paths send
+    the same headers; it is ``None`` for token bucket, whose headers do not
+    use it.
     """
     if algorithm == "leaky_bucket":
         algorithm_instance: Any = LeakyBucketAlgorithm(algorithm_config)
@@ -1029,6 +1070,7 @@ def _run_bucket_check(
             backend_instance, limit_key, limit, period, request_cost=cost
         )
         remaining = int(metadata.get("space_remaining", 0)) if metadata else 0
+        reset_time: Optional[int] = _get_reset_time(backend_instance, limit_key, period)
     else:
         algorithm_instance = TokenBucketAlgorithm(algorithm_config)
         try:
@@ -1040,7 +1082,8 @@ def _run_bucket_check(
                 backend_instance, limit_key, limit, period
             )
         remaining = int(metadata.get("tokens_remaining", 0)) if metadata else 0
-    return is_allowed, metadata, remaining
+        reset_time = None
+    return is_allowed, metadata, remaining, reset_time
 
 
 def _attach_request_context(
@@ -1157,11 +1200,16 @@ def _handle_token_bucket_algorithm(
 
     except Exception as e:
         # If token bucket fails, fall back to standard rate limiting
-        logger.error(
-            "Token bucket algorithm failed with error: %s. "
-            "Falling back to standard rate limiting.",
-            str(e),
-        )
+        if isinstance(e, NotImplementedError):
+            # The backend cannot run a bucket (MongoDB before 4.2, a multi
+            # backend whose bucket children are down): expected, not an error.
+            logger.debug("Token bucket unavailable (%s); counting in windows.", e)
+        else:
+            logger.error(
+                "Token bucket algorithm failed with error: %s. "
+                "Falling back to standard rate limiting.",
+                str(e),
+            )
         # Fall back to standard algorithm, preserving shadow + cost
         return _handle_standard_rate_limiting(
             func,
@@ -1556,7 +1604,11 @@ def aratelimit(
 
         # A user key (the lazy request.user) or a callable may query the ORM,
         # which Django forbids on the event loop: those resolve in a thread.
-        resolve_in_thread = _resolution_needs_thread(key, rate)
+        # An ``async def`` key is awaited on the event loop instead.
+        key_is_async = _is_async_key(key)
+        resolve_in_thread = _resolution_needs_thread(
+            None if key_is_async else key, rate
+        )
 
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -1576,6 +1628,11 @@ def aratelimit(
 
             rate_str = rate if rate is not None else current.default_limit
             backend_instance = get_async_backend(backend)
+            awaited_key = (
+                await _await_key(key, request, *args, **kwargs)
+                if key_is_async
+                else None
+            )
 
             # A key or rate that cannot be resolved raises; it used to serve
             # the request with no limit. An empty key is still accepted here
@@ -1588,6 +1645,7 @@ def aratelimit(
                     args=args,
                     kwargs=kwargs,
                     validate_key=False,
+                    generated_key=awaited_key,
                 )
 
             if resolve_in_thread:

@@ -42,6 +42,7 @@ from .conftest import (  # noqa: F401  (real_backend is a pytest fixture)
     MONGODB,
     REDIS,
     REDIS_CFG,
+    REDIS_CFG_URL,
     exhaust,
     real_backend,
     skip_without_memcached,
@@ -220,7 +221,7 @@ def test_multi_backend_serves_through_healthy_primary():
         {
             "name": "primary-redis",
             "backend": REDIS,
-            "config": dict(REDIS_CFG),
+            "config": {"url": REDIS_CFG_URL},
         },
         {"name": "fallback-memory", "backend": MEMORY, "config": {}},
     ]
@@ -267,7 +268,7 @@ def test_multi_backend_fails_over_to_memory_when_primary_is_dead():
         {
             "name": "primary-dead-redis",
             "backend": REDIS,
-            "config": {"host": "localhost", "port": DEAD_REDIS_PORT},
+            "config": {"url": f"redis://localhost:{DEAD_REDIS_PORT}/0"},
         },
         {"name": "fallback-memory", "backend": MEMORY, "config": {}},
     ]
@@ -776,7 +777,9 @@ def test_multi_backend_fails_over_to_a_second_live_store():
             {
                 "name": "dead",
                 "backend": REDIS,
-                "config": {"host": "127.0.0.1", "port": 6399},
+                # A url: until 5.0 the backend ignores a host and port here
+                # and connected to the live RATELIMIT_REDIS instead.
+                "config": {"url": "redis://127.0.0.1:6399/0"},
             },
             {
                 "name": "mongo",
@@ -801,6 +804,8 @@ def test_multi_backend_fails_over_to_a_second_live_store():
             counts = [backend.incr("failover:key", 60) for _ in range(3)]
             # MongoDB (the live secondary) served and counted the requests.
             assert counts == [1, 2, 3]
+            _, mongo = backend.backends[-1]
+            assert mongo.get_count("failover:key", 60) == 3
         finally:
             clear_backend_cache()
             MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")

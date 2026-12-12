@@ -112,11 +112,10 @@ def set_geo_provider(provider: Optional[GeoProvider]) -> None:
 def _client_ip(request_or_ip: Any) -> str:
     if isinstance(request_or_ip, str):
         return request_or_ip
-    from .key_functions import get_ip_key
+    from .policy import get_client_ip
 
-    # get_ip_key returns "ip:<addr>"; strip the prefix for a raw IP.
-    key = get_ip_key(request_or_ip)
-    return key.split(":", 1)[1] if ":" in key else key
+    # The client's own address, not its masked network address.
+    return get_client_ip(request_or_ip)
 
 
 def get_country(request_or_ip: Any) -> Optional[str]:

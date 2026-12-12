@@ -7,11 +7,18 @@ and ensure consistent behavior.
 """
 
 import hashlib
+import inspect
+import ipaddress
 import logging
 from typing import Any, Callable, List, Optional, Union
 
+from asgiref.sync import iscoroutinefunction
+
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
+
+from .config import get_settings
+from .exceptions import KeyGenerationError
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +37,46 @@ def get_ip_key(request: HttpRequest) -> str:
         Client IP extraction (and whether forwarded headers such as
         X-Forwarded-For are trusted) is governed by ``RATELIMIT_TRUSTED_PROXIES``
         / ``RATELIMIT_TRUST_FORWARDED_HEADERS``. See
-        :func:`django_smart_ratelimit.policy.get_client_ip`.
+        :func:`django_smart_ratelimit.policy.get_client_ip`. With
+        ``RATELIMIT_IPV4_MASK`` / ``RATELIMIT_IPV6_MASK`` set below 32 / 128,
+        the address is the client's network address under that mask.
     """
     # Delegate to the shared, proxy-trust-aware extractor so the rate-limit key
     # and the CIDR allow/deny lists agree on the client IP.
     from .policy import get_client_ip
 
-    return f"ip:{get_client_ip(request)}"
+    return f"ip:{_masked_ip(get_client_ip(request))}"
+
+
+def _masked_ip(ip: str) -> str:
+    """``ip``'s network address under RATELIMIT_IPV4_MASK / RATELIMIT_IPV6_MASK.
+
+    With the default masks (32 and 128), ``ip`` is returned as it is, without
+    being parsed, so keys stay exactly what they were. A value that is not an
+    IP address (``"unknown"``) is returned as it is. An IPv4 client seen as an
+    IPv4-mapped IPv6 address (``::ffff:a.b.c.d``, on a dual-stack socket) gets
+    the IPv4 mask, and its network address in IPv4 form.
+    """
+    settings = get_settings()
+    ipv4_mask, ipv6_mask = settings.ipv4_mask, settings.ipv6_mask
+    if ipv4_mask == 32 and ipv6_mask == 128:
+        return ip
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is None:
+            if ipv6_mask == 128:
+                return ip
+            network = ipaddress.IPv6Network((address, ipv6_mask), strict=False)
+            return str(network.network_address)
+        address = address.ipv4_mapped
+    if ipv4_mask == 32:
+        return ip
+    return str(
+        ipaddress.IPv4Network((address, ipv4_mask), strict=False).network_address
+    )
 
 
 def get_user_key(request: HttpRequest) -> str:
@@ -369,9 +409,20 @@ def generate_key(
 
     Raises:
         ImproperlyConfigured: If key type is invalid
+        KeyGenerationError: If the key function is asynchronous, which this
+            synchronous function cannot await
     """
     if callable(key):
-        return key(request, *args, **kwargs)
+        generated = key(request, *args, **kwargs)
+        if not isinstance(generated, str) and inspect.isawaitable(generated):
+            if inspect.iscoroutine(generated):
+                generated.close()  # no "coroutine was never awaited" warning
+            raise KeyGenerationError(
+                f"Key function {key!r} is asynchronous, and this synchronous "
+                "code path cannot await it. Use a regular function, or an "
+                "async view (async def), where async key functions are awaited."
+            )
+        return generated
 
     if isinstance(key, str):
         # Handle common key patterns
@@ -413,3 +464,43 @@ def generate_key(
             return key
 
     raise ImproperlyConfigured(f"Invalid key type: {type(key)}")
+
+
+def _is_async_key(key: Any) -> bool:
+    """Whether ``key`` is a key function defined with ``async def``.
+
+    Also true for a ``functools.partial`` of one and for an object whose
+    ``__call__`` is ``async def``.
+    """
+    return callable(key) and (
+        iscoroutinefunction(key) or iscoroutinefunction(getattr(key, "__call__", None))
+    )
+
+
+def _reject_async_key_on_sync_view(key: Any, where: str) -> None:
+    """Raise ImproperlyConfigured for an ``async def`` key on a sync path.
+
+    Called when a sync view is decorated or the middleware runs in sync mode,
+    so the mistake shows at startup rather than as an error on every request.
+    Such a key never limited anything: each call made a new coroutine, whose
+    text became a new key.
+    """
+    if _is_async_key(key):
+        name = getattr(key, "__qualname__", None) or repr(key)
+        raise ImproperlyConfigured(
+            f"{where}: the key function {name} is defined with `async def`, so "
+            "it only works on an async view (or the middleware on an async "
+            "stack). Use a regular function here."
+        )
+
+
+async def _await_key(key: Any, request: HttpRequest, *args: Any, **kwargs: Any) -> str:
+    """Call an ``async def`` key function and await its key, on the event loop.
+
+    The async decorators and middleware call this for :func:`_is_async_key`
+    keys instead of :func:`generate_key`, which may run in a worker thread
+    that cannot await. ``None`` becomes ``""``, the empty key, which the
+    callers that validate keys reject.
+    """
+    generated = await key(request, *args, **kwargs)
+    return "" if generated is None else generated

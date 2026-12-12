@@ -5,10 +5,12 @@ This backend uses Redis with Lua scripts to implement atomic sliding window
 rate limiting with high performance and accuracy.
 """
 
+import logging
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -38,8 +40,48 @@ except ImportError:
     ConnectionPool = None
 
 
+logger = logging.getLogger(__name__)
+
 # The "limit" incr() passes to the window scripts: it records every request.
 _NO_LIMIT = 2**52
+
+# Connection options RedisBackend is given but does not use until 5.0 (it
+# connects to RATELIMIT_REDIS), and the ones it has already warned about.
+_CONNECTION_OPTIONS = ("host", "port", "db", "password")
+_warned_connection_options: Set[Tuple[str, str, str]] = set()
+_warned_connection_options_lock = threading.Lock()
+
+
+def _connection_in_use(url: Optional[str], config: Dict[str, Any]) -> Dict[str, Any]:
+    """The host, port, db and password the backend connects with."""
+    if not url:
+        return {k: config.get(k) for k in _CONNECTION_OPTIONS}
+    try:
+        parts = urlsplit(url)
+        db = int(parts.path.strip("/") or 0)
+        return {
+            "host": parts.hostname,
+            "port": parts.port or 6379,
+            "db": db,
+            "password": parts.password,
+        }
+    except ValueError:
+        return {}
+
+
+def _server_label(url: Optional[str], config: Dict[str, Any]) -> str:
+    """The server a connection goes to, without its credentials."""
+    if not url:
+        return f"{config.get('host')}:{config.get('port')}/{config.get('db')}"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "the url in RATELIMIT_REDIS"
+    return f"{parts.scheme}://{host}{port}{parts.path}"
 
 
 class RedisBackend(BaseBackend):
@@ -351,6 +393,8 @@ class RedisBackend(BaseBackend):
 
         # Extract URL if present, otherwise use config
         url = kwargs.get("url") or redis_config.get("url")
+        if not kwargs.get("url"):
+            self._warn_ignored_connection_options(kwargs, url)
 
         # Kept so a backend whose startup connection failed can retry later.
         self._url = url
@@ -393,6 +437,57 @@ class RedisBackend(BaseBackend):
 
     # Seconds between connection attempts while Redis was down at startup.
     RECONNECT_INTERVAL = 5.0
+
+    def _warn_ignored_connection_options(
+        self, kwargs: Dict[str, Any], url: Optional[str]
+    ) -> None:
+        """Say once per process that host/port/db/password passed here are unused.
+
+        The backend connects to RATELIMIT_REDIS (or a ``url`` passed to it).
+        Using these options instead is left to 5.0: a setup that copied the
+        docs' example options and points RATELIMIT_REDIS at its real server
+        would start connecting to the example host.
+        """
+        if type(self).init_client is not RedisBackend.init_client:
+            return  # builds its own client (Redis Cluster): url is no way out
+        # An option equal to the one in use changes nothing, now or in 5.0.
+        in_use = _connection_in_use(url, self.config)
+        ignored = {
+            k: kwargs[k]
+            for k in _CONNECTION_OPTIONS
+            if k in kwargs and str(kwargs[k]) != str(in_use.get(k))
+        }
+        if not ignored:
+            return
+        shown = ", ".join(
+            "password=..." if k == "password" else f"{k}={v!r}"
+            for k, v in ignored.items()
+        )
+        server = _server_label(url, self.config)
+        seen = (type(self).__name__, shown, server)
+        with _warned_connection_options_lock:
+            if seen in _warned_connection_options:
+                return
+            _warned_connection_options.add(seen)
+        target = {**self.config, **ignored}
+        host = str(target["host"])
+        example = "redis://{auth}{host}:{port}/{db}".format(
+            auth=":<password>@" if target.get("password") else "",
+            host=f"[{host}]" if ":" in host else host,
+            port=target["port"],
+            db=target["db"],
+        )
+        logger.warning(
+            "%s ignores the connection options passed to it (%s), as in a "
+            "multi backend child's options or RATELIMIT_BACKEND_CONFIG, and "
+            "connects to the server in RATELIMIT_REDIS: %s. A url passed the "
+            "same way is used today, for example {'url': '%s'}. From "
+            "django-smart-ratelimit 5.0 these options will be used.",
+            type(self).__name__,
+            shown,
+            server,
+            example,
+        )
 
     def _load_scripts(self) -> None:
         """Load and cache the Lua scripts (empty SHAs while disconnected)."""

@@ -77,6 +77,20 @@ questions — don't use one where you mean the other:
 If the bucket never refills (`refill_rate=0`), there is no meaningful refill
 wait, so `Retry-After` falls back to the rate's period.
 
+### Which backends run it
+
+| Backend | Token bucket |
+| --- | --- |
+| memory, Redis, Redis Cluster, database | atomic, in the backend |
+| MongoDB | atomic, one update per request (MongoDB 4.2 or later) |
+| multi | on its first healthy backend that has one |
+| a custom backend with `get()` and `set()` but no `token_bucket_check` | a generic bucket kept with `get()` / `set()`: one process at a time, not atomic across processes |
+| Memcached, `async_redis`, a multi backend none of whose backends has one | none |
+
+Where there is no bucket (and on a MongoDB server older than 4.2, which refuses
+the update), `@rate_limit` logs it and counts the request in windows of `rate`:
+`bucket_size` and `refill_rate` are not used.
+
 ## Sliding Window Algorithm
 
 The sliding window algorithm provides smooth, consistent rate limiting:

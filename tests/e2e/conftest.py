@@ -77,6 +77,9 @@ def _redis_db():
 REDIS_DB = _redis_db()
 # Connection settings for the live Redis, as RATELIMIT_REDIS / redis.Redis kwargs.
 REDIS_CFG = {"host": REDIS_HOST, "port": REDIS_PORT, "db": REDIS_DB}
+# The same server as a url: what a Redis backend reads from its own options (a
+# multi backend child's config). Until 5.0 it ignores host/port/db there.
+REDIS_CFG_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 MONGO_HOST, MONGO_PORT = _host_port("MONGODB_URL", "localhost", 27017)
 MEMCACHED_HOST = os.environ.get("MEMCACHED_HOST", "localhost")
 MEMCACHED_PORT = int(os.environ.get("MEMCACHED_PORT", "11211"))
@@ -238,10 +241,8 @@ _P_MONGO = pytest.param(
 _SYNC_BACKENDS = [_P_MEMORY, _P_REDIS, _P_MONGO]
 # All backends including the async-only redis backend, for async-path tests.
 _ASYNC_BACKENDS = [_P_MEMORY, _P_REDIS, _P_ASYNC_REDIS, _P_MONGO]
-# Backends with a NATIVE token/leaky-bucket implementation. MongoDB has none
-# (it raises NotImplementedError and the decorator falls back to window
-# counting), so bucket-semantics assertions must not run against it.
-_NATIVE_BUCKET_BACKENDS = [_P_MEMORY, _P_REDIS]
+# Backends with a NATIVE, atomic token-bucket implementation.
+_NATIVE_BUCKET_BACKENDS = [_P_MEMORY, _P_REDIS, _P_MONGO]
 
 
 @contextmanager

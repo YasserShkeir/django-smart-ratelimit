@@ -11,11 +11,9 @@ RATELIMIT_BACKENDS = [
     {
         "name": "primary_redis",
         "backend": "redis",
-        "config": {
-            "host": "redis-primary.example.com",
-            "port": 6379,
-            "db": 0,
-        },
+        # A url: until 5.0 the Redis backend ignores host, port, db and
+        # password here (it connects to RATELIMIT_REDIS and logs a warning).
+        "config": {"url": "redis://redis-primary.example.com:6379/0"},
     },
     {
         # In-memory fallback so requests are still limited (per process) if

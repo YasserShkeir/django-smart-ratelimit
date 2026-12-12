@@ -252,8 +252,13 @@ class SmartRateLimitThrottle(_ThrottleBase):
         # Get cache key. Access key_func via class to avoid method binding
         # when the user assigns a plain function as a class attribute.
         key_func = getattr(type(self), "key_func", None) or self.key_func
+        key: Optional[str]
         if key_func and callable(key_func):
-            key = key_func(request, view)
+            from django_smart_ratelimit.key_functions import generate_key
+
+            # generate_key() calls key_func(request, view), and rejects an async
+            # key_func, which a DRF throttle cannot await.
+            key = generate_key(key_func, request, view)
         else:
             key = self.get_cache_key(request, view)
 

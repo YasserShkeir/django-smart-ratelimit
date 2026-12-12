@@ -165,6 +165,27 @@ path, so most async views can use `@rate_limit` directly — including
 `token_bucket` / `leaky_bucket`, which are honored on the async path as of
 v3.1.0. The standalone `@aratelimit` decorator applies window counting only.
 
+### Async key functions
+
+On async views, a key function may be `async def`: `@rate_limit`,
+`@aratelimit`, `@concurrency_limit`, `@quota` and the middleware's
+`KEY_FUNCTION` (in an async middleware chain) await it on the event loop.
+
+```python
+async def tenant_key(request, *args, **kwargs):
+    tenant = await lookup_tenant(request.headers.get("X-Tenant", ""))  # your code
+    return f"tenant:{tenant.id}"
+
+@rate_limit(key=tenant_key, rate="100/m")
+async def api_view(request):
+    ...
+```
+
+Synchronous code cannot await it: on a sync view, a DRF throttle, the GraphQL
+integrations or a sync middleware chain, an async key function raises
+`KeyGenerationError`. (Before 4.15 it was not awaited there or on async views,
+and every request got its own counter, so nothing was limited.)
+
 ## @ratelimit_batch (deprecated)
 
 !!! warning "Deprecated"

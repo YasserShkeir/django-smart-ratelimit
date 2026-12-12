@@ -20,7 +20,17 @@ import logging
 import math
 import time
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Tuple, Type, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 
 from asgiref.sync import sync_to_async
 
@@ -44,6 +54,7 @@ from django_smart_ratelimit.backends import (
 )
 from django_smart_ratelimit.backends.base import BaseBackend, backend_hit
 from django_smart_ratelimit.backends.factory import BackendFactory
+from django_smart_ratelimit.backends.multi import MultiBackend
 from django_smart_ratelimit.config import get_settings
 from django_smart_ratelimit.pipeline import attach_request_context
 
@@ -120,13 +131,54 @@ def _has_native_bucket(backend_cls: Type[BaseBackend], algorithm: str) -> bool:
     return getattr(backend_cls, native, None) is not getattr(BaseBackend, native, None)
 
 
-def _runs_bucket(backend_cls: Type[BaseBackend], algorithm: str) -> bool:
-    """Whether a backend class can run a bucket algorithm."""
+def _runs_bucket(
+    backend_cls: Type[BaseBackend], algorithm: str, backend: BackendSpec = None
+) -> bool:
+    """Whether a backend class can run a bucket algorithm.
+
+    ``backend`` is the throttle's ``backend`` argument: for a multi backend,
+    the bucket runs on its first child that has it natively, so at least one
+    of its children must.
+    """
+    if issubclass(backend_cls, MultiBackend) and _has_native_bucket(
+        backend_cls, algorithm
+    ):
+        return any(
+            _has_native_bucket(child, algorithm) for child in _multi_children(backend)
+        )
     # Without a native method the algorithm keeps its state with get()/set().
     return _has_native_bucket(backend_cls, algorithm) or (
         backend_cls.get is not BaseBackend.get
         and backend_cls.set is not BaseBackend.set
     )
+
+
+def _multi_children(backend: BackendSpec) -> List[Type[BaseBackend]]:
+    """The classes of a multi backend's children, without building any.
+
+    For an instance, its own; otherwise those ``get_backend`` would build:
+    ``RATELIMIT_MULTI_BACKENDS``, or the ``backends`` of
+    ``RATELIMIT_BACKEND_CONFIG`` for a multi backend named in
+    ``RATELIMIT_BACKEND``.
+    """
+    if isinstance(backend, MultiBackend):
+        return [type(child) for _, child in backend.backends]
+    settings = get_settings()
+    configs = settings.multi_backends
+    name = _backend_name(backend if isinstance(backend, str) else None)
+    if name != "multi" and name == settings.backend_class:
+        configs = settings.backend_config.get("backends", configs)
+    classes = []
+    for config in configs or []:
+        try:
+            classes.append(
+                BackendFactory.get_backend_class(
+                    config.get("type") or config.get("backend")
+                )
+            )
+        except (ImportError, AttributeError, ValueError, TypeError):
+            continue  # the multi backend skips a child it cannot build, too
+    return classes
 
 
 def _has_native_ahit(backend: BaseBackend) -> bool:
@@ -234,12 +286,19 @@ class _SmartThrottle:
                 raise ImproperlyConfigured(
                     f"{type(self).__name__}: unknown backend {name!r}: {error}"
                 ) from error
-        if self.algorithm is not None and not _runs_bucket(backend_cls, self.algorithm):
+        if self.algorithm is not None and not _runs_bucket(
+            backend_cls, self.algorithm, self.backend
+        ):
+            children = (
+                " (none of its backends can)"
+                if issubclass(backend_cls, MultiBackend)
+                else ""
+            )
             raise ImproperlyConfigured(
                 f"{type(self).__name__}(algorithm={self.algorithm!r}): the "
-                f"{backend_cls.__name__} backend cannot run it. Use a backend "
-                "that does (see the django-modern-rest page of the docs), or "
-                "algorithm=None."
+                f"{backend_cls.__name__} backend cannot run it{children}. Use a "
+                "backend that does (see the django-modern-rest page of the "
+                "docs), or algorithm=None."
             )
 
     def replace(self, **changes: Any) -> Any:
@@ -317,13 +376,19 @@ class _SmartThrottle:
     def _bucket_check(self, backend: BaseBackend, key: str) -> Tuple[bool, int, int]:
         """Run the bucket algorithm: ``(allowed, remaining, retry_after)``."""
         _, _, cost_arg, remaining_field, wait_field, _ = _BUCKETS[str(self.algorithm)]
-        allowed, meta = self._bucket.is_allowed(
-            backend,
-            key,
-            self.max_requests,
-            self.duration_in_seconds,
-            **{cost_arg: self.cost},
-        )
+        try:
+            allowed, meta = self._bucket.is_allowed(
+                backend,
+                key,
+                self.max_requests,
+                self.duration_in_seconds,
+                **{cost_arg: self.cost},
+            )
+        except NotImplementedError:
+            # The backend could not run it after all, such as a MongoDB server
+            # before 4.2 (it logs why): count in windows, as @rate_limit does,
+            # rather than failing open or closed on every request.
+            return self._window_check(backend, key)
         retry_after = 0 if allowed else self._seconds(meta.get(wait_field))
         return allowed, self._remaining(meta.get(remaining_field, 0)), retry_after
 
@@ -331,11 +396,15 @@ class _SmartThrottle:
         """``(remaining, reset)`` without counting a request."""
         if self._bucket is not None:
             _, _, _, remaining_field, _, wait_field = _BUCKETS[str(self.algorithm)]
-            info = self._bucket.get_info(
-                backend, key, self.max_requests, self.duration_in_seconds
-            )
-            remaining = info.get(remaining_field, self.max_requests)
-            return self._remaining(remaining), self._seconds(info.get(wait_field))
+            try:
+                info = self._bucket.get_info(
+                    backend, key, self.max_requests, self.duration_in_seconds
+                )
+            except NotImplementedError:
+                pass  # counting in windows for now: report the window
+            else:
+                remaining = info.get(remaining_field, self.max_requests)
+                return self._remaining(remaining), self._seconds(info.get(wait_field))
         count = backend.get_count(key, self.duration_in_seconds)
         return self._remaining(self.max_requests - int(count)), self._window_reset(
             backend, key

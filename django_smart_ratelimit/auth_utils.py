@@ -191,17 +191,18 @@ def extract_user_identifier(request: HttpRequest) -> str:
         :func:`django_smart_ratelimit.policy.get_client_ip` (rather than reading
         ``REMOTE_ADDR`` directly) so the rate-limit identity honors
         ``RATELIMIT_TRUSTED_PROXIES`` / ``RATELIMIT_TRUST_FORWARDED_HEADERS`` and
-        is not trivially spoofable via forwarded headers.
+        is not trivially spoofable via forwarded headers, and, like every IP
+        key, ``RATELIMIT_IPV4_MASK`` / ``RATELIMIT_IPV6_MASK``.
     """
-    # Lazy import to avoid an import cycle with the policy package.
-    from .policy import get_client_ip
+    # get_ip_key: the proxy-trust-aware client IP, masked like every IP key.
+    from .key_functions import get_ip_key
 
     if is_authenticated_user(request):
         user_id = getattr(request.user, "id", None)
-        return f"user:{user_id}" if user_id else f"ip:{get_client_ip(request)}"
+        return f"user:{user_id}" if user_id else get_ip_key(request)
 
     # Fallback to IP address (proxy-trust aware).
-    return f"ip:{get_client_ip(request)}"
+    return get_ip_key(request)
 
 
 def _ip_in_network(ip: str, network: str) -> bool:

@@ -294,7 +294,7 @@ def test_zero_limit_is_refused():
         ("token_bucket", "memcached"),
         ("leaky_bucket", "memcached"),
         ("leaky_bucket", "multi"),
-        ("token_bucket", "mongodb"),
+        ("leaky_bucket", "mongodb"),
     ],
 )
 def test_bucket_on_a_backend_that_cannot_run_it_is_refused(algorithm, backend):
@@ -310,6 +310,8 @@ def test_bucket_on_a_backend_that_cannot_run_it_is_refused(algorithm, backend):
         ("token_bucket", "memory"),
         ("token_bucket", "database"),
         ("token_bucket", "redis"),
+        # It had no token bucket, so it was refused (4.14).
+        ("token_bucket", "mongodb"),
         ("leaky_bucket", "database"),
         ("leaky_bucket", "redis"),
         ("leaky_bucket", "memory"),
@@ -320,6 +322,122 @@ def test_bucket_on_a_backend_that_runs_it_is_accepted(algorithm, backend):
     sync_controller(
         SmartSyncThrottle(5, Rate.minute, algorithm=algorithm, backend=backend)
     )
+
+
+_CHILD = {
+    "memory": "django_smart_ratelimit.backends.memory.MemoryBackend",
+    "redis": "django_smart_ratelimit.backends.redis_backend.RedisBackend",
+    "mongodb": "django_smart_ratelimit.backends.mongodb.MongoDBBackend",
+    "async_redis": "django_smart_ratelimit.backends.redis_backend.AsyncRedisBackend",
+    # The multi backend accepts the aliases too.
+    "memcached": "memcached",
+    "unknown": "no.such.Backend",
+}
+
+
+@pytest.mark.parametrize(
+    "children, accepted",
+    [
+        (["redis"], True),
+        (["mongodb"], True),
+        (["memcached", "memory"], True),  # the first child has no bucket
+        (["memory", "memcached"], True),
+        (["unknown", "redis"], True),
+        (["memcached"], False),
+        (["memcached", "async_redis", "unknown"], False),
+    ],
+)
+# None: the multi backend is the default once RATELIMIT_MULTI_BACKENDS is set.
+@pytest.mark.parametrize("backend", ["multi", None])
+def test_token_bucket_on_the_multi_backend_needs_a_child_that_runs_it(
+    children, accepted, backend
+):
+    """The multi backend runs token_bucket on a child: one must have it.
+
+    Its token_bucket_check made every multi backend look able to run it, so
+    one whose children have no bucket would have failed every request.
+    """
+    configs = [{"name": c, "type": _CHILD[c]} for c in children]
+    with override_settings(RATELIMIT_MULTI_BACKENDS=configs):
+        throttle = SmartSyncThrottle(
+            5, Rate.minute, algorithm="token_bucket", backend=backend
+        )
+        if accepted:
+            sync_controller(throttle)
+        else:
+            with pytest.raises(ImproperlyConfigured, match="none of its backends"):
+                sync_controller(throttle)
+
+
+@pytest.mark.parametrize("children, accepted", [(["memory"], True), ([], False)])
+def test_token_bucket_on_a_multi_backend_from_backend_config(children, accepted):
+    """RATELIMIT_BACKEND naming the class reads RATELIMIT_BACKEND_CONFIG's list."""
+    multi = "django_smart_ratelimit.backends.multi.MultiBackend"
+    configs = [{"name": c, "type": _CHILD[c]} for c in children]
+    with override_settings(
+        RATELIMIT_BACKEND=multi,
+        RATELIMIT_BACKEND_CONFIG={"backends": configs},
+        RATELIMIT_MULTI_BACKENDS=[],
+    ):
+        throttle = SmartSyncThrottle(5, Rate.minute, algorithm="token_bucket")
+        if accepted:
+            sync_controller(throttle)
+        else:
+            with pytest.raises(ImproperlyConfigured, match="none of its backends"):
+                sync_controller(throttle)
+
+
+def test_token_bucket_on_a_multi_backend_instance_checks_its_children():
+    from django_smart_ratelimit.backends.factory import BackendFactory
+    from django_smart_ratelimit.backends.multi import MultiBackend
+    from tests.utils import MockBackend
+
+    def multi(*children):
+        with patch.object(BackendFactory, "create_backend", side_effect=children):
+            return MultiBackend(
+                backends=[{"name": str(i), "type": "x"} for i in range(len(children))],
+                health_check_interval=0,
+            )
+
+    with_bucket = multi(MockBackend(), MemoryBackend())
+    without = multi(MockBackend())
+    sync_controller(
+        SmartSyncThrottle(5, Rate.minute, algorithm="token_bucket", backend=with_bucket)
+    )
+    with pytest.raises(ImproperlyConfigured, match="none of its backends"):
+        sync_controller(
+            SmartSyncThrottle(5, Rate.minute, algorithm="token_bucket", backend=without)
+        )
+
+
+class _BucketRefusedBackend(MemoryBackend):
+    """Has a token bucket, but the server refuses it (MongoDB before 4.2)."""
+
+    def token_bucket_check(self, *args, **kwargs):
+        raise NotImplementedError("the server refused the update")
+
+    # No get()/set(): the algorithm has no generic bucket to fall back to.
+    get = smart_dmr.BaseBackend.get
+    set = smart_dmr.BaseBackend.set
+
+
+@pytest.mark.parametrize("fail_open", [True, False])
+def test_bucket_refused_at_run_time_counts_in_windows(fail_open):
+    """A bucket the backend refuses at run time is counted in windows.
+
+    As @rate_limit does. It went to the backend-error path: every request
+    allowed with fail-open, every request denied without.
+    """
+    with override_settings(RATELIMIT_FAIL_OPEN=fail_open):
+        throttle_args = dict(
+            algorithm="token_bucket",
+            algorithm_config={"bucket_size": 5},
+            backend=_BucketRefusedBackend(),
+        )
+        view = sync_controller(SmartSyncThrottle(2, Rate.minute, **throttle_args))
+        assert codes(call(view, 3)) == [200, 200, 429]
+        aview = async_controller(SmartAsyncThrottle(2, Rate.minute, **throttle_args))
+        assert codes(acall(aview, 3, ip="203.0.113.2")) == [200, 200, 429]
 
 
 def test_replace_resizes_the_bucket_with_the_limit():
@@ -386,6 +504,40 @@ def test_report_usage_does_not_count():
 
     call(Items.as_view(), 2)
     # Two requests counted; reading the usage twice did not count.
+    assert seen["X-RateLimit-Remaining"] == "3"
+
+
+def test_a_bucket_the_backend_refuses_counts_and_reports_in_windows():
+    """A MongoDB server before 4.2 refuses the bucket at run time.
+
+    The throttle counts in windows then, and its usage report shows the
+    window count instead of a full bucket.
+    """
+    from django_smart_ratelimit.backends.base import BaseBackend
+
+    class RefusesBucket(MemoryBackend):
+        get = BaseBackend.get
+        set = BaseBackend.set
+
+        def token_bucket_check(self, *args, **kwargs):
+            raise NotImplementedError("needs MongoDB 4.2+")
+
+        def token_bucket_info(self, *args, **kwargs):
+            raise NotImplementedError("needs MongoDB 4.2+")
+
+    throttle = SmartSyncThrottle(
+        5, Rate.minute, algorithm="token_bucket", backend=RefusesBucket()
+    )
+    seen = {}
+
+    class Items(Controller[MsgspecSerializer]):
+        throttling = (throttle,)
+
+        def get(self) -> str:
+            seen.update(throttle.report_usage(self.api_endpoints["GET"], self))
+            return "ok"
+
+    assert codes(call(Items.as_view(), 2, ip="203.0.113.61")) == [200, 200]
     assert seen["X-RateLimit-Remaining"] == "3"
 
 

@@ -196,8 +196,13 @@ def resolve_effective_rate(
     adaptive: Optional[Union[str, AdaptiveRateLimiter]] = None,
     cost: Union[int, Callable[[HttpRequest], int], None] = 1,
     validate_key: bool = True,
+    generated_key: Optional[str] = None,
 ) -> ResolvedLimit:
     """Resolve a rate-limit config to concrete (key, limit, period, cost).
+
+    ``generated_key`` is the key when the caller has already generated it:
+    the async decorators await an ``async def`` key function on the event
+    loop and pass its key here, and ``key`` is not called again.
 
     Raises
     ------
@@ -212,7 +217,8 @@ def resolve_effective_rate(
     """
     kwargs = kwargs or {}
 
-    generated_key = generate_key(key, request, *args, **kwargs)
+    if generated_key is None:
+        generated_key = generate_key(key, request, *args, **kwargs)
     if validate_key and not generated_key:
         raise KeyGenerationError(
             f"Key function {key!r} returned empty key for request {request!r}. "

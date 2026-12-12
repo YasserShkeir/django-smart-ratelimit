@@ -21,7 +21,9 @@ request finishes and frees a slot.
 Each in-flight request takes a slot from an **atomic semaphore** (a Redis sorted
 set, or the in-memory backend) on entry and releases it on exit. If a request
 crashes before releasing, its slot is reclaimed after `ttl` seconds, so the
-limiter self-heals rather than deadlocking.
+limiter self-heals rather than deadlocking. On an async view, a request that is
+cancelled (for example, the client disconnected) while its slot is being taken
+releases the slot as soon as the acquire finishes.
 
 ## Arguments
 
