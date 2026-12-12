@@ -619,3 +619,31 @@ def test_token_bucket_unsupported_by_every_child_says_so():
             backend.token_bucket_check("multi:tb3", 2, 0, 2, 1)
     finally:
         backend.shutdown()
+
+
+def test_not_implemented_outside_the_token_bucket_is_still_a_failure():
+    """Only the token bucket calls skip a child that lacks them.
+
+    For any other call a child's NotImplementedError (the async Redis
+    backend's sync methods raise it) is a failure, as it always was: the child
+    is marked unhealthy, and fail-open applies once every child failed, rather
+    than the error reaching @rate_limit as a 500.
+    """
+    from django_smart_ratelimit.backends.factory import BackendFactory
+
+    class AsyncOnly(MockBackend):
+        def hit(self, key, period, limit, cost=1):
+            raise NotImplementedError("Use ahit")
+
+    child = AsyncOnly()
+    with override_settings(RATELIMIT_FAIL_OPEN=True):
+        with patch.object(BackendFactory, "create_backend", side_effect=[child]):
+            backend = MultiBackend(
+                backends=[{"name": "async-only", "backend": "mock.Backend"}],
+                health_check_interval=3600,
+            )
+    try:
+        assert backend.hit("multi:not-implemented", 60, 1).allowed is True
+        assert backend._backend_health[id(child)] is False
+    finally:
+        backend.shutdown()

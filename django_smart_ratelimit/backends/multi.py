@@ -40,6 +40,11 @@ from .utils import (
 
 logger = logging.getLogger(__name__)
 
+# Calls a child may not implement (Memcached has no token bucket). A child that
+# raises NotImplementedError for one is skipped, not failed or marked
+# unhealthy; for any other call it is a failure, as before.
+_OPTIONAL_METHODS = frozenset({"token_bucket_check", "token_bucket_info"})
+
 
 @deprecated(
     "MultiBackend runs its own health checks; read MultiBackend.get_backend_status()."
@@ -386,9 +391,9 @@ class MultiBackend(BaseBackend):
         start_time = time.time()
         last_exception = None
         attempted_backends = []
-        # Children that do not implement the call (e.g. Memcached has no token
-        # bucket): skipped, not counted as failures or marked unhealthy.
+        # Children without an optional call (see _OPTIONAL_METHODS).
         unsupported: Set[int] = set()
+        optional = method_name in _OPTIONAL_METHODS
 
         ordered_backends = self._get_ordered_backends()
         for name, backend in ordered_backends:
@@ -420,10 +425,10 @@ class MultiBackend(BaseBackend):
                 )
 
                 return result
-            except NotImplementedError:
-                unsupported.add(id(backend))
-                continue
             except Exception as e:
+                if optional and isinstance(e, NotImplementedError):
+                    unsupported.add(id(backend))
+                    continue
                 log_backend_operation(
                     "multi_backend_execute_error",
                     f"Backend {name} failed for {method_name}: {e}",
@@ -446,10 +451,10 @@ class MultiBackend(BaseBackend):
                     continue
                 try:
                     result = getattr(backend, method_name)(*args, **kwargs)
-                except NotImplementedError:
-                    unsupported.add(id(backend))
-                    continue
                 except Exception as e:
+                    if optional and isinstance(e, NotImplementedError):
+                        unsupported.add(id(backend))
+                        continue
                     attempted_backends.append(name)
                     last_exception = e
                     continue
