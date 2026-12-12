@@ -574,6 +574,10 @@ def test_token_bucket_runs_on_the_children():
         ]
         assert checks == [True] * 5 + [False]
         assert backend.token_bucket_info("multi:tb", 5, 0)["tokens_remaining"] == 0
+        # The first child supports it, so the second is never used.
+        (_, first), (_, second) = backend.backends
+        assert len(first._token_buckets) == 1
+        assert len(second._token_buckets) == 0
     finally:
         backend.shutdown()
 

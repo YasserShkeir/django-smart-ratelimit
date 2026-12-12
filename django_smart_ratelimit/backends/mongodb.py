@@ -33,8 +33,10 @@ try:
     from pymongo.errors import (
         ConnectionFailure,
         DuplicateKeyError,
+        ExecutionTimeout,
         OperationFailure,
         ServerSelectionTimeoutError,
+        WriteConcernError,
     )
 except ImportError:
     pymongo = None
@@ -43,8 +45,10 @@ except ImportError:
     Database = None
     ConnectionFailure = None
     DuplicateKeyError = None
+    ExecutionTimeout = None
     OperationFailure = None
     ServerSelectionTimeoutError = None
+    WriteConcernError = None
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +140,12 @@ class MongoDBBackend(BaseBackend):
 
     # Seconds between connection attempts while MongoDB was down at startup.
     RECONNECT_INTERVAL = 5.0
+
+    # Seconds the token bucket is left alone after the server rejected its
+    # update (MongoDB before 4.2 has no update pipelines): requests are counted
+    # in windows meanwhile, without sending an update that would fail again.
+    TOKEN_BUCKET_RETRY_INTERVAL = 60.0
+    _token_bucket_retry_at = 0.0
 
     def _ensure_connected(self) -> bool:
         """Connect if the startup connection failed; return whether connected."""
@@ -485,11 +495,17 @@ class MongoDBBackend(BaseBackend):
         """Atomic token bucket check: one update-with-pipeline per request.
 
         The bucket is a document in the counter collection, whose TTL index
-        drops an idle one. Needs MongoDB 4.2 or later.
+        drops an idle one. Needs MongoDB 4.2 or later: a server that rejects
+        the update raises NotImplementedError, so the caller counts in windows
+        (as before 4.15) instead of applying ``fail_open``.
         """
         if bucket_size <= 0:
             return False, format_token_bucket_metadata(
                 0, bucket_size, refill_rate, float("inf"), tokens_requested
+            )
+        if time.monotonic() < self._token_bucket_retry_at:
+            raise NotImplementedError(
+                "MongoDB rejected the token bucket update (needs MongoDB 4.2+)"
             )
         now = get_current_timestamp()
         idle_ttl = (
@@ -543,6 +559,26 @@ class MongoDBBackend(BaseBackend):
                     # A concurrent first request created the bucket; use it.
                     if attempt:
                         raise
+        except (DuplicateKeyError, WriteConcernError, ExecutionTimeout) as e:
+            # The server ran the update (or timed out on it): a backend error.
+            logger.error(f"Error in token bucket check for key {key}: {e}")
+            return self._handle_backend_error("token_bucket_check", key, e)
+        except OperationFailure as e:
+            # The server refused the update itself, e.g. MongoDB before 4.2,
+            # which has no update pipelines.
+            self._token_bucket_retry_at = (
+                time.monotonic() + self.TOKEN_BUCKET_RETRY_INTERVAL
+            )
+            logger.warning(
+                "MongoDB refused the token bucket update: %s. (Its update "
+                "pipeline needs MongoDB 4.2 or later.) token_bucket counts in "
+                "windows on this backend; trying again in %d seconds.",
+                e,
+                self.TOKEN_BUCKET_RETRY_INTERVAL,
+            )
+            raise NotImplementedError(
+                "MongoDB rejected the token bucket update (needs MongoDB 4.2+)"
+            ) from e
         except Exception as e:
             logger.error(f"Error in token bucket check for key {key}: {e}")
             # Raises BackendError unless the backend fails open.
@@ -558,6 +594,34 @@ class MongoDBBackend(BaseBackend):
             time_to_refill = (tokens_requested - tokens) / refill_rate
         return allowed, format_token_bucket_metadata(
             tokens, bucket_size, refill_rate, time_to_refill, tokens_requested
+        )
+
+    def token_bucket_info(
+        self, key: str, bucket_size: int, refill_rate: float
+    ) -> Dict[str, Any]:
+        """The token bucket's state, without consuming tokens (one read)."""
+        now = get_current_timestamp()
+        tokens: float = bucket_size
+        last_refill = now
+        try:
+            if self._ensure_connected():
+                doc = self._counter_collection.find_one(
+                    {"key": f"{key}:token_bucket"},
+                    {"_id": 0, "tokens": 1, "last_refill": 1},
+                )
+                if doc and "tokens" in doc:
+                    last_refill = doc["last_refill"]
+                    elapsed = max(0.0, now - last_refill)
+                    tokens = min(bucket_size, doc["tokens"] + elapsed * refill_rate)
+        except Exception as e:
+            # As on Redis: report a full bucket rather than fail a read.
+            logger.error(f"Error reading the token bucket for key {key}: {e}")
+            tokens, last_refill = bucket_size, now
+        time_to_refill = (
+            max(0.0, (bucket_size - tokens) / refill_rate) if refill_rate > 0 else 0.0
+        )
+        return format_token_bucket_metadata(
+            tokens, bucket_size, refill_rate, time_to_refill, last_refill=last_refill
         )
 
     def get_count(self, key: str, period: int = 60) -> int:

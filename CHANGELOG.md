@@ -71,9 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The multi backend now runs the bucket on its first healthy child that has
   one, skipping a child without one (such as Memcached) without marking it
   unhealthy. The MongoDB backend has an atomic token bucket (one update per
-  request; needs MongoDB 4.2 or later). `TokenBucketAlgorithm` also uses its
-  generic path for a backend that implements `get`/`set` but not
-  `token_bucket_check`; `BaseBackend`'s stub made that path unreachable.
+  request; needs MongoDB 4.2 or later: on an older server it logs a warning and
+  still counts in windows). `TokenBucketAlgorithm` also uses its generic path
+  for a backend that implements `get`/`set` but not `token_bucket_check`;
+  `BaseBackend`'s stub made that path unreachable.
 
 ### Added
 

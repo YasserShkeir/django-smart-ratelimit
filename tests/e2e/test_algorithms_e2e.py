@@ -38,6 +38,9 @@ from django_smart_ratelimit.enums import Algorithm
 
 from .conftest import (
     MEMORY,
+    MONGO_HOST,
+    MONGO_PORT,
+    MONGODB,
     REDIS,
     REDIS_CFG,
     exhaust,
@@ -389,6 +392,102 @@ def test_token_bucket_on_mongodb_is_atomic_under_concurrency():
         assert exhaust(view, 1, ip="192.0.2.90") == [200]
 
 
+@skip_without_mongo
+@pytest.mark.parametrize(
+    "bucket_size, refill_rate, initial_tokens",
+    [(5, 0.8, 3), (4, 0, 4), (3, 2.5, 0)],
+)
+def test_mongodb_token_bucket_matches_the_memory_backend(
+    bucket_size, refill_rate, initial_tokens
+):
+    """The MongoDB bucket gives the memory backend's answers, step by step.
+
+    Both run the same requests on the same (fake) clock: refills, partial
+    refills, requests larger than what is left or than the bucket, and a
+    bucket that never refills. ``token_bucket_info`` is compared too.
+    """
+    from unittest.mock import patch
+
+    from django_smart_ratelimit.backends.memory import MemoryBackend
+    from django_smart_ratelimit.backends.mongodb import MongoDBBackend
+
+    # (seconds since the previous step, tokens requested)
+    steps = [(0, 1), (0, 1), (0, 3), (0, 1), (0.5, 1), (1.25, 2), (0, 2)]
+    steps += [(10, 1), (0, 4), (0, 6), (3.3, 1), (0.1, 1), (0, 0), (60, 2)]
+    clock = [1_800_000_000.0]
+    on_mongo = patch(
+        "django_smart_ratelimit.backends.mongodb.get_current_timestamp",
+        lambda: clock[0],
+    )
+    on_memory = patch(
+        "django_smart_ratelimit.backends.memory.get_current_timestamp",
+        lambda: clock[0],
+    )
+    with use_backend("mongodb"), on_mongo, on_memory:
+        mongo, memory = MongoDBBackend(), MemoryBackend()
+        try:
+            for wait, requested in steps:
+                clock[0] += wait
+                answers = [
+                    b.token_bucket_check(
+                        "tb:maths", bucket_size, refill_rate, initial_tokens, requested
+                    )
+                    for b in (mongo, memory)
+                ]
+                (m_allowed, m_meta), (r_allowed, r_meta) = answers
+                assert m_allowed == r_allowed, (wait, requested)
+                for field in ("tokens_remaining", "time_to_refill"):
+                    assert m_meta[field] == pytest.approx(r_meta[field]), field
+                m_info, r_info = (
+                    b.token_bucket_info("tb:maths", bucket_size, refill_rate)
+                    for b in (mongo, memory)
+                )
+                for field in ("tokens_remaining", "time_to_refill"):
+                    assert m_info[field] == pytest.approx(r_info[field]), field
+        finally:
+            memory.shutdown()
+
+
+@skip_without_mongo
+@skip_without_redis
+def test_multibackend_token_bucket_runs_on_a_mongodb_child():
+    """A multi backend whose first child is MongoDB keeps the bucket there."""
+    import redis as redis_module
+    from pymongo import MongoClient
+
+    client = redis_module.Redis(**REDIS_CFG)
+    client.flushdb()
+    mongo_cfg = {"host": MONGO_HOST, "port": MONGO_PORT, "database": "ratelimit"}
+    ov = override_settings(
+        RATELIMIT_BACKEND="django_smart_ratelimit.backends.multi.MultiBackend",
+        RATELIMIT_MONGODB=mongo_cfg,
+        RATELIMIT_BACKENDS=[
+            {"name": "mongo", "backend": MONGODB, "config": {}},
+            {"name": "redis", "backend": REDIS, "config": {}},
+        ],
+    )
+    ov.enable()
+    clear_backend_cache()
+    try:
+        view = _ok_view(
+            key="ip",
+            rate="1/m",
+            algorithm=Algorithm.TOKEN_BUCKET,
+            algorithm_config={"bucket_size": 3, "refill_rate": 0},
+        )
+        assert exhaust(view, 4, ip="192.0.2.62") == [200] * 3 + [429]
+        counters = MongoClient(host=MONGO_HOST, port=MONGO_PORT).ratelimit[
+            "rate_limit_counters"
+        ]
+        assert counters.count_documents({"key": {"$regex": ":token_bucket$"}}) == 1
+        assert not client.keys("*token_bucket*")
+    finally:
+        clear_backend_cache()
+        client.flushdb()
+        MongoClient(host=MONGO_HOST, port=MONGO_PORT).drop_database("ratelimit")
+        ov.disable()
+
+
 def test_token_bucket_isolated_per_api_key(native_bucket_backend):
     """Token bucket keyed per API key: one tenant's burst doesn't starve another.
 
@@ -569,7 +668,7 @@ def test_token_bucket_isolated_per_key_database():
 
 
 # ===========================================================================
-# MULTI BACKEND  (bucket algorithms degrade to window counting)
+# MULTI BACKEND  (token_bucket runs on a child; leaky_bucket counts in windows)
 # ===========================================================================
 
 
