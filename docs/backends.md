@@ -279,3 +279,8 @@ A backend without its own `hit` keeps working: the default calls `incr` (once
 per unit of cost), which records rejected requests too, as before. The
 `django_smart_ratelimit` logger warns once per backend class when that
 happens.
+
+For `algorithm="token_bucket"`, implement `token_bucket_check` (atomically) and
+`token_bucket_info`. Without them, a backend that implements `get` and `set`
+gets a generic bucket kept with those, which is not atomic across processes;
+a backend with neither counts token-bucket views in windows.

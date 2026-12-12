@@ -15,6 +15,7 @@ import math
 import threading
 from typing import Any, Dict, Optional, Tuple
 
+from ..backends.base import BaseBackend
 from .base import RateLimitAlgorithm
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,23 @@ def _get_bucket_lock(bucket_key: str) -> threading.Lock:
             lock = threading.Lock()
             _bucket_locks[bucket_key] = lock
         return lock
+
+
+def _stores_values(backend: Any) -> bool:
+    """Whether the generic token bucket can run on ``backend``.
+
+    It keeps the bucket with ``get()`` and ``set()``; BaseBackend declares both
+    and raises NotImplementedError, so they must be overridden. Checked before
+    taking a lock, so a backend that cannot run the bucket (Memcached, a multi
+    backend whose children have none) adds no entry to ``_bucket_locks``.
+    """
+    if not isinstance(backend, BaseBackend):
+        # A duck-typed backend: it has them or it does not.
+        return callable(getattr(backend, "get", None)) and callable(
+            getattr(backend, "set", None)
+        )
+    cls = type(backend)
+    return cls.get is not BaseBackend.get and cls.set is not BaseBackend.set
 
 
 class TokenBucketAlgorithm(RateLimitAlgorithm):
@@ -145,14 +163,21 @@ class TokenBucketAlgorithm(RateLimitAlgorithm):
 
         # Use backend-specific implementation if available. BaseBackend
         # declares it for every backend, raising NotImplementedError where a
-        # backend has none; the generic check covers those.
+        # backend has none; the generic check covers those that can store the
+        # bucket. For the others the error reaches the caller, which counts in
+        # windows instead.
         if hasattr(backend, "token_bucket_check"):
             try:
                 return backend.token_bucket_check(
                     key, bucket_size, refill_rate, initial_tokens, tokens_requested
                 )
             except NotImplementedError:
-                pass
+                if not _stores_values(backend):
+                    raise
+        elif not _stores_values(backend):
+            raise NotImplementedError(
+                f"{type(backend).__name__} cannot run the token bucket"
+            )
         return self._generic_token_bucket_check(
             backend, key, bucket_size, refill_rate, initial_tokens, tokens_requested
         )
@@ -190,7 +215,12 @@ class TokenBucketAlgorithm(RateLimitAlgorithm):
             try:
                 return backend.token_bucket_info(key, bucket_size, refill_rate)
             except NotImplementedError:
-                pass
+                if not _stores_values(backend):
+                    raise
+        elif not _stores_values(backend):
+            raise NotImplementedError(
+                f"{type(backend).__name__} cannot run the token bucket"
+            )
         return self._generic_token_bucket_info(backend, key, bucket_size, refill_rate)
 
     def _generic_token_bucket_check(

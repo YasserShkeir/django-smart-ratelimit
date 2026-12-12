@@ -105,6 +105,68 @@ class TokenBucketEdgeCaseTest(TestCase):
             algorithm.get_info(backend, "generic", 2, 60)["tokens_remaining"], 0
         )
 
+    def test_backend_without_storage_raises_and_takes_no_lock(self):
+        """A backend with neither a native check nor get/set gets no lock.
+
+        Such a backend (Memcached, a multi backend whose children have no
+        bucket, a custom backend) went to the generic path, which added an
+        entry to ``_bucket_locks`` that is never evicted before ``get()``
+        raised: one per key (50,000 keys left 50,001 entries, about 15 MB).
+        NotImplementedError now reaches the caller, which counts in windows.
+        """
+        from django_smart_ratelimit.algorithms import token_bucket
+        from django_smart_ratelimit.backends.memcached import MemcachedBackend
+        from tests.utils import MockBackend
+
+        class DuckBackend:
+            """Not a BaseBackend, and nothing to keep a bucket with."""
+
+        algorithm = TokenBucketAlgorithm({"bucket_size": 5})
+        # MemcachedBackend's class is enough: nothing here connects.
+        backends = [
+            MockBackend(),
+            MemcachedBackend.__new__(MemcachedBackend),
+            DuckBackend(),
+        ]
+        before = len(token_bucket._bucket_locks)
+        for backend in backends:
+            for i in range(200):
+                with self.assertRaises(NotImplementedError):
+                    algorithm.is_allowed(backend, f"no-store:{i}", 5, 60)
+            with self.assertRaises(NotImplementedError):
+                algorithm.get_info(backend, "no-store:0", 5, 60)
+        self.assertEqual(len(token_bucket._bucket_locks), before)
+
+    def test_multi_backend_without_a_bucket_child_takes_no_lock(self):
+        """The multi backend's NotImplementedError is passed on, lock-free."""
+        from unittest.mock import patch
+
+        from django_smart_ratelimit.algorithms import token_bucket
+        from django_smart_ratelimit.backends.factory import BackendFactory
+        from django_smart_ratelimit.backends.multi import MultiBackend
+        from tests.utils import MockBackend
+
+        with patch.object(BackendFactory, "create_backend") as create:
+            create.side_effect = [MockBackend(), MockBackend()]
+            backend = MultiBackend(
+                backends=[
+                    {"name": "a", "backend": "mock.Backend"},
+                    {"name": "b", "backend": "mock.Backend"},
+                ],
+                health_check_interval=3600,
+            )
+        try:
+            algorithm = TokenBucketAlgorithm({"bucket_size": 5})
+            before = len(token_bucket._bucket_locks)
+            for i in range(200):
+                with self.assertRaises(NotImplementedError):
+                    algorithm.is_allowed(backend, f"multi-no-store:{i}", 5, 60)
+            with self.assertRaises(NotImplementedError):
+                algorithm.get_info(backend, "multi-no-store:0", 5, 60)
+            self.assertEqual(len(token_bucket._bucket_locks), before)
+        finally:
+            backend.shutdown()
+
 
 class TokenBucketAlgorithmSimpleExtendedTests(TestCase):
     """Simplified extended tests for TokenBucketAlgorithm implementation."""
