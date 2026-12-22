@@ -385,7 +385,7 @@ class RateLimitOptimizer:
         """
         # Create fingerprint based on relevant request attributes
         fingerprint_parts = [
-            request.method,
+            request.method or "",
             request.path,
             request.META.get("REMOTE_ADDR", ""),
             str(
