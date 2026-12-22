@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.15.1] - 2026-12-22
+
 ### Security
 
 - **A request cost below 1 no longer gets past a limit in `@quota`,
