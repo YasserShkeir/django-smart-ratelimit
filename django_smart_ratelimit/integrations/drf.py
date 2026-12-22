@@ -229,7 +229,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
             view: The view being throttled
 
         Returns:
-            Cost in tokens (default: 1)
+            Cost in tokens (default: 1). A value below 1 counts as 1.
         """
         # Support callable cost attribute. Access via the class to avoid
         # method binding when users assign a plain function.
@@ -269,6 +269,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
         from django_smart_ratelimit.pipeline import (
             POLICY_ALLOW,
             POLICY_DENY,
+            _resolve_cost,
             apply_policy_lists,
             attach_request_context,
             handle_shadow_decision,
@@ -308,7 +309,9 @@ class SmartRateLimitThrottle(_ThrottleBase):
         backend = get_backend()
 
         try:
-            cost = self.get_cost(request, view)
+            # Below 1 counts as 1, as in @rate_limit: a zero or negative cost
+            # would pass a limit that is already reached.
+            cost = _resolve_cost(self.get_cost(request, view), request)
             check_started = time.perf_counter()
 
             # Honor the throttle's declared ``algorithm``. The bucket algorithms

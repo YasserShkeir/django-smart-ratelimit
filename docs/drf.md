@@ -166,6 +166,9 @@ class ExportThrottle(SmartRateLimitThrottle):
         return 10 if request.query_params.get("full") else 1
 ```
 
+A cost below 1 counts as 1, so a cost read from the request can't be used to
+get past the limit.
+
 The throttle prefers backends whose `incr` accepts a cost argument and consumes
 all the tokens in a single call. Backends that do not support a cost argument
 fall back to repeated single-token increments, so weighted limiting still works

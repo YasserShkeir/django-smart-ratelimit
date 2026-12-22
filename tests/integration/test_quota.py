@@ -99,6 +99,15 @@ def test_consume_cost_greater_than_one():
     assert consume_quota("user:5", 5, "month", cost=1)[0] is False
 
 
+@pytest.mark.parametrize("cost", [0, -1, -5])
+def test_consume_cost_below_one_is_charged_as_one(cost):
+    allowed, info = consume_quota("user:6", 2, "month", cost=cost)
+    assert (allowed, info["used"]) == (True, 1)
+    consume_quota("user:6", 2, "month")
+    allowed, info = consume_quota("user:6", 2, "month", cost=cost)
+    assert (allowed, info["used"]) == (False, 2)
+
+
 # ---------------------------------------------------------------------------
 # Introspection + reset
 # ---------------------------------------------------------------------------
@@ -164,6 +173,19 @@ def test_decorator_callable_key_and_cost():
     # cost 5 each, limit 10 -> two allowed, third blocked, per team.
     assert [call("a") for _ in range(3)] == [200, 200, 429]
     assert call("b") == 200  # separate team, fresh quota
+
+
+def test_decorator_cost_from_request_cannot_pass_a_full_quota():
+    @quota(key="ip", limit=2, period="month", cost=lambda r: int(r.GET["n"]))
+    def view(_request):
+        return HttpResponse("ok")
+
+    def call(n):
+        request = RequestFactory().get("/", {"n": n})
+        return view(request).status_code
+
+    assert [call(n) for n in (1, 1, 1, 0, -1, 1)] == [200, 200, 429, 429, 429, 429]
+    assert Quota.objects.get().used == 2
 
 
 @pytest.mark.asyncio

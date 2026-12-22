@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.15.1] - 2026-12-22
+
+### Security
+
+- **A request cost below 1 no longer gets past a limit in `@quota`,
+  `consume_quota()` and the DRF throttles.** When the cost came from the request
+  (`cost=lambda r: int(r.GET["n"])`, or a DRF `get_cost()` that reads the
+  request), a client could send 0 and be let through after the limit was
+  reached. In a quota, a negative cost also gave usage back. A cost below 1 now
+  counts as 1, as it already did in `@rate_limit`. `@quota` is affected since
+  4.11.0 and the DRF throttles since 3.0.0; a cost that is never below 1 was not
+  affected. Code that called `consume_quota()` with a negative cost to refund
+  usage is now charged 1 instead.
+
 ## [4.15.0] - 2026-12-12
 
 ### Changed
