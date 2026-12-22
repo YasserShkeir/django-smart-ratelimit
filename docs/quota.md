@@ -51,7 +51,7 @@ Named periods are **calendar-aligned** — "month" means the quota resets on the
 | `limit` | — | Total units allowed per period. |
 | `period` | `"month"` | See the table above. |
 | `scope` | `""` | Namespaces independent quotas for the same key (e.g. `"exports"` vs `"uploads"`). |
-| `cost` | `1` | Units charged per request — an int or `(request) -> int`. |
+| `cost` | `1` | Units charged per request — an int or `(request) -> int`. A value below 1 is charged as 1. |
 | `block` | `True` | When `True`, an over-quota request gets a `429`; when `False`, it passes (usage is still tracked). |
 | `response_callback` | `None` | Optional `(request) -> HttpResponse` for the over-quota response. |
 

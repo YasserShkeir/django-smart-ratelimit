@@ -373,6 +373,37 @@ class SmartRateLimitThrottleTestCase(APITestCase):
         # incr called exactly once (with cost); no fallback loop attempted.
         assert calls == [(calls[0][0], 60, 3)]
 
+    def test_cost_below_one_cannot_pass_a_reached_limit(self):
+        """A cost of 0 or less counts as 1, on every algorithm."""
+        from django_smart_ratelimit.integrations.drf import SmartRateLimitThrottle
+
+        for algorithm in (
+            "sliding_window",
+            "fixed_window",
+            "token_bucket",
+            "leaky_bucket",
+        ):
+
+            class FromRequest(SmartRateLimitThrottle):
+                rate = "2/h"
+                scope = f"cost-{algorithm}"
+
+                def get_cache_key(self, request, view):
+                    return self.scope
+
+                def get_cost(self, request, view):
+                    return int(request.GET["n"])
+
+            FromRequest.algorithm = algorithm
+            allowed = [
+                FromRequest().allow_request(
+                    self.factory.get("/api/test/", {"n": n}), Mock()
+                )
+                for n in (0, -1, 0, -1, -5, 1)
+            ]
+            with self.subTest(algorithm=algorithm):
+                assert allowed == [True, True, False, False, False, False]
+
     def test_multiple_throttles_on_request(self):
         """Test multiple throttles on same request (different scopes)."""
         from django_smart_ratelimit.integrations.drf import (

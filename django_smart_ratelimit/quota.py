@@ -92,11 +92,15 @@ def consume_quota(
     the request if it fits under ``limit``. Returns ``(allowed, info)`` where
     ``info`` has ``used``, ``limit``, ``remaining``, ``reset_at``, ``period``.
     The usage is not charged when the request is denied.
+
+    A ``cost`` below 1 is charged as 1, as in ``@rate_limit``: a zero cost would
+    pass a full quota, and a negative one would give usage back.
     """
     from django.db import transaction
 
     from .models import Quota
 
+    cost = max(1, cost)
     now = timezone.now()
     with transaction.atomic():
         row, created = Quota.objects.select_for_update().get_or_create(
@@ -174,7 +178,7 @@ def quota(
         limit: Total units allowed per period.
         period: ``"day"`` / ``"week"`` / ``"month"`` / ``"year"`` / ``"<N>d"``.
         scope: Namespaces independent quotas for the same key.
-        cost: Units charged per request (int or ``(request) -> int``).
+        cost: Units charged per request (int or ``(request) -> int``), at least 1.
         block: When True, an over-quota request gets a 429; else it passes.
         response_callback: Optional ``(request) -> HttpResponse`` for the 429.
     """
