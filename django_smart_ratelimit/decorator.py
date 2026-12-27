@@ -5,6 +5,7 @@ This module provides the main @rate_limit decorator that can be applied
 to Django views or any callable to enforce rate limiting.
 """
 
+import asyncio
 import functools
 import importlib
 import logging
@@ -14,6 +15,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union, cast
 
 from asgiref.sync import iscoroutinefunction, sync_to_async
 
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
 
 from ._deprecation import deprecated
@@ -21,7 +23,7 @@ from ._deprecation import deprecated
 # No longer used here; still importable from this module for compatibility.
 from .adaptive import get_adaptive_limiter  # noqa: F401
 from .adaptive import AdaptiveRateLimiter
-from .algorithms import LeakyBucketAlgorithm, TokenBucketAlgorithm
+from .algorithms import GCRAAlgorithm, LeakyBucketAlgorithm, TokenBucketAlgorithm
 from .backends import get_async_backend, get_backend
 from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate, validate_rate_config
@@ -231,7 +233,104 @@ def _backend_window_algorithm(backend_instance: Any) -> Optional[str]:
     )
 
 
-_WINDOW_ALGORITHMS = ("sliding_window", "fixed_window")
+_WINDOW_ALGORITHMS = ("sliding_window", "fixed_window", "sliding_window_counter")
+
+# Algorithms that report tokens (see _handle_token_bucket_algorithm).
+_TOKEN_ALGORITHMS: Dict[str, Any] = {
+    "token_bucket": TokenBucketAlgorithm,
+    "gcra": GCRAAlgorithm,
+}
+
+
+class _Charge:
+    """What the limiter recorded for one request, so that it can be refunded.
+
+    Empty when nothing was: the request was over the limit (and served because
+    of ``block=False`` or shadow mode), or the backend failed open.
+    """
+
+    def __init__(self) -> None:
+        self._refund: Optional[Tuple[Any, tuple]] = None
+        self._window: Optional[Tuple[Any, tuple]] = None
+
+    def window(self, backend: Any, key: str, period: int, cost: int) -> None:
+        """Record a charge made by the backend's hit()."""
+        self._window = (backend, (key, period, cost, time.time()))
+
+    def bucket(
+        self, algorithm: Any, backend: Any, key: str, limit: int, period: int, cost: int
+    ) -> None:
+        """Record a charge made by a bucket algorithm."""
+        self._refund = (algorithm.refund, (backend, key, limit, period, cost))
+
+    def refund(self) -> None:
+        if self._refund:
+            self._refund[0](*self._refund[1])
+        elif self._window and hasattr(self._window[0], "refund"):
+            self._window[0].refund(*self._window[1])
+
+    async def arefund(self) -> None:
+        if self._window and hasattr(self._window[0], "arefund"):
+            await self._window[0].arefund(*self._window[1])
+        else:
+            await sync_to_async(self.refund)()
+
+
+def _settling(
+    func: Callable, charge: _Charge, charge_if: Callable, request: Any
+) -> Callable:
+    """Wrap a view: refund ``charge`` if it raises or ``charge_if`` says no.
+
+    The view has run by then, so a failure to decide or to refund is logged and
+    the request stays charged.
+    """
+    failed = "Could not settle the rate limit charge"
+
+    if iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def aview(*args: Any, **kwargs: Any) -> Any:
+            keep = False
+            try:
+                response = await func(*args, **kwargs)
+                try:
+                    keep = bool(await sync_to_async(charge_if)(request, response))
+                except Exception:
+                    logger.exception(failed)
+                    keep = True
+                return response
+            except asyncio.CancelledError:
+                # The client left; the work may have been done.
+                keep = True
+                raise
+            finally:
+                if not keep:
+                    try:
+                        await charge.arefund()
+                    except Exception:
+                        logger.exception(failed)
+
+        return aview
+
+    @functools.wraps(func)
+    def view(*args: Any, **kwargs: Any) -> Any:
+        keep = False
+        try:
+            response = func(*args, **kwargs)
+            try:
+                keep = bool(charge_if(request, response))
+            except Exception:
+                logger.exception(failed)
+                keep = True
+            return response
+        finally:
+            if not keep:
+                try:
+                    charge.refund()
+                except Exception:
+                    logger.exception(failed)
+
+    return view
 
 
 def _window_algorithm_check(view: Callable, algorithm: str) -> Callable[[Any], None]:
@@ -303,7 +402,10 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
         # that case compute the deterministic window reset (the clock-aligned
         # boundary, or the first-request anchor) so the 429 still carries a
         # correct Retry-After / X-RateLimit-Reset instead of nothing.
-        if backend_algo == "fixed_window" and not reset_time:
+        if (
+            backend_algo in ("fixed_window", "sliding_window_counter")
+            and not reset_time
+        ):
             return _calculate_stable_reset_time_sliding_window(
                 period, align_to_clock, limit_key=limit_key
             )
@@ -485,6 +587,7 @@ def rate_limit(
     shadow: bool = False,
     allow_list: Any = None,
     deny_list: Any = None,
+    charge_if: Optional[Callable[[Any, Any], bool]] = None,
 ) -> Callable:
     """Apply rate limiting to a view or function.
 
@@ -501,7 +604,8 @@ def rate_limit(
         block: If True, block requests that exceed the limit
         backend: Backend to use for rate limiting storage
         skip_if: Callable that returns True if rate limiting requests should be skipped
-        algorithm: Algorithm to use ('sliding_window', 'fixed_window', 'token_bucket')
+        algorithm: Algorithm to use ('sliding_window', 'fixed_window',
+            'sliding_window_counter', 'token_bucket', 'gcra', 'leaky_bucket')
         algorithm_config: Configuration dict for the algorithm
         settings: Optional settings object (for dependency injection/testing)
         adaptive: Name of registered AdaptiveRateLimiter or an instance.
@@ -525,7 +629,10 @@ def rate_limit(
             CIDRs, file path, or URL.
         deny_list: **New in v3.0.0** — CIDR deny-list of IPs to block before
             rate limiting runs. Takes precedence over allow_list.
-
+        charge_if: Callable ``(request, response) -> bool``. The request is
+            counted on entry, and given back when this returns False or the
+            view raises, so that, say, only failed logins or only successful
+            responses count.
 
     Returns:
         Decorated function with rate limiting applied
@@ -592,6 +699,12 @@ def rate_limit(
             algorithm is not None or algorithm_config is not None
         ):
             validate_rate_config(_rate, algorithm, algorithm_config)
+
+        if charge_if is not None and iscoroutinefunction(charge_if):
+            raise ImproperlyConfigured(
+                "charge_if must be a regular function; on an async view it runs "
+                "in a worker thread, so it may use the ORM."
+            )
 
         # Parse CIDR allow/deny lists ONCE at decoration time instead of on
         # every request. parse_ip_list returns IPList / file- / URL-backed
@@ -735,7 +848,8 @@ def rate_limit(
                 bucket_metadata: Optional[Dict[str, Any]] = None
                 # Leaky bucket's X-RateLimit-Reset, as the sync path reads it.
                 bucket_reset: Optional[int] = None
-                use_bucket = _algorithm == "token_bucket" or (
+                charge = _Charge()
+                use_bucket = _algorithm in _TOKEN_ALGORITHMS or (
                     _algorithm == "leaky_bucket"
                     and hasattr(backend_instance, "leaky_bucket_check")
                 )
@@ -764,6 +878,7 @@ def rate_limit(
                                 period,
                                 request_cost,
                                 algorithm_config,
+                                charge,
                             )
                         except Exception as exc:  # pragma: no cover - defensive
                             # NotImplementedError: the backend cannot run the
@@ -784,11 +899,19 @@ def rate_limit(
                                 backend_instance, limit_key, period, limit, request_cost
                             )
                             is_allowed, remaining = hit.allowed, hit.remaining
+                            if hit.allowed and hit.count:
+                                charge.window(
+                                    backend_instance, limit_key, period, request_cost
+                                )
                     else:
                         hit = await abackend_hit(
                             backend_instance, limit_key, period, limit, request_cost
                         )
                         is_allowed, remaining = hit.allowed, hit.remaining
+                        if hit.allowed and hit.count:
+                            charge.window(
+                                backend_instance, limit_key, period, request_cost
+                            )
                 except BackendError as e:
                     # Handle backend errors
                     if not backend_instance.fail_open:
@@ -863,7 +986,12 @@ def rate_limit(
                         args[0].rate_limit_exceeded = True
 
                 # Call view
-                response = await func(*args, **kwargs)
+                view = (
+                    func
+                    if charge_if is None
+                    else _settling(func, charge, charge_if, _request)
+                )
+                response = await view(*args, **kwargs)
 
                 # Add headers. The request was served, so any Retry-After on
                 # this response is the view's business, not the limiter's.
@@ -990,9 +1118,15 @@ def rate_limit(
                 # whether or not RateLimitMiddleware also checked the request
                 # (the two use different keys, so nothing is counted twice).
                 # Handle algorithm-specific logic
-                if _algorithm == "token_bucket":
+                charge = _Charge()
+                view = (
+                    func
+                    if charge_if is None
+                    else _settling(func, charge, charge_if, _request)
+                )
+                if _algorithm in _TOKEN_ALGORITHMS:
                     return _handle_token_bucket_algorithm(
-                        func,
+                        view,
                         _request,
                         args,
                         kwargs,
@@ -1005,6 +1139,8 @@ def rate_limit(
                         response_callback=response_callback,
                         shadow=shadow,
                         cost=request_cost,
+                        algorithm=_algorithm,
+                        charge=charge,
                     )
 
                 if _algorithm == "leaky_bucket":
@@ -1016,7 +1152,7 @@ def rate_limit(
                     # limiting rather than silently mis-counting.
                     if hasattr(backend_instance, "leaky_bucket_check"):
                         return _handle_leaky_bucket_algorithm(
-                            func,
+                            view,
                             _request,
                             args,
                             kwargs,
@@ -1029,6 +1165,7 @@ def rate_limit(
                             response_callback=response_callback,
                             shadow=shadow,
                             cost=request_cost,
+                            charge=charge,
                         )
                     logger.warning(
                         "algorithm='leaky_bucket' requires a backend with native "
@@ -1039,7 +1176,7 @@ def rate_limit(
 
                 # Standard rate limiting (sliding_window or fixed_window)
                 return _handle_standard_rate_limiting(
-                    func,
+                    view,
                     _request,
                     args,
                     kwargs,
@@ -1051,6 +1188,7 @@ def rate_limit(
                     response_callback=response_callback,
                     shadow=shadow,
                     cost=request_cost,
+                    charge=charge,
                 )
 
         return wrapper
@@ -1066,6 +1204,7 @@ def _run_bucket_check(
     period: int,
     cost: int,
     algorithm_config: Optional[Dict[str, Any]],
+    charge: Optional[_Charge] = None,
 ) -> Tuple[bool, Dict[str, Any], int, Optional[int]]:
     """Run a (synchronous) token/leaky bucket check.
 
@@ -1084,7 +1223,7 @@ def _run_bucket_check(
         remaining = int(metadata.get("space_remaining", 0)) if metadata else 0
         reset_time: Optional[int] = _get_reset_time(backend_instance, limit_key, period)
     else:
-        algorithm_instance = TokenBucketAlgorithm(algorithm_config)
+        algorithm_instance = _TOKEN_ALGORITHMS[algorithm](algorithm_config)
         try:
             is_allowed, metadata = algorithm_instance.is_allowed(
                 backend_instance, limit_key, limit, period, tokens_requested=cost
@@ -1095,6 +1234,10 @@ def _run_bucket_check(
             )
         remaining = int(metadata.get("tokens_remaining", 0)) if metadata else 0
         reset_time = None
+    if is_allowed and charge is not None:
+        charge.bucket(
+            algorithm_instance, backend_instance, limit_key, limit, period, cost
+        )
     return is_allowed, metadata, remaining, reset_time
 
 
@@ -1149,8 +1292,10 @@ def _handle_token_bucket_algorithm(
     response_callback: Optional[Callable] = None,
     shadow: bool = False,
     cost: int = 1,
+    algorithm: str = "token_bucket",
+    charge: Optional[_Charge] = None,
 ) -> Any:
-    """Handle token bucket algorithm logic.
+    """Handle token bucket and GCRA algorithm logic.
 
     Only the limiter's own work runs inside the ``try``: if it fails, the
     request falls back to window counting. The view runs once, after it, so an
@@ -1159,7 +1304,7 @@ def _handle_token_bucket_algorithm(
     """
     check_started = time.perf_counter()
     try:
-        algorithm_instance = TokenBucketAlgorithm(algorithm_config)
+        algorithm_instance = _TOKEN_ALGORITHMS[algorithm](algorithm_config)
         # Token bucket natively supports cost via its ``tokens_requested`` arg.
         try:
             is_allowed, metadata = algorithm_instance.is_allowed(
@@ -1171,6 +1316,10 @@ def _handle_token_bucket_algorithm(
             is_allowed, metadata = algorithm_instance.is_allowed(
                 backend_instance, limit_key, limit, period
             )
+        if is_allowed and charge is not None:
+            charge.bucket(
+                algorithm_instance, backend_instance, limit_key, limit, period, cost
+            )
 
         # Apply shadow mode.
         decision = handle_shadow_decision(
@@ -1180,7 +1329,7 @@ def _handle_token_bucket_algorithm(
             key=limit_key,
             limit=limit,
             remaining=int(metadata.get("tokens_remaining", 0)) if metadata else 0,
-            algorithm="token_bucket",
+            algorithm=algorithm,
             backend=type(backend_instance).__name__,
             cost=cost,
             duration_ms=(time.perf_counter() - check_started) * 1000,
@@ -1193,7 +1342,7 @@ def _handle_token_bucket_algorithm(
             backend_instance=backend_instance,
             limit=limit,
             remaining=int(metadata.get("tokens_remaining", 0)) if metadata else 0,
-            algorithm="token_bucket",
+            algorithm=algorithm,
             check_duration=time.perf_counter() - check_started,
         )
 
@@ -1236,6 +1385,7 @@ def _handle_token_bucket_algorithm(
             response_callback=response_callback,
             shadow=shadow,
             cost=cost,
+            charge=charge,
         )
 
     if not is_allowed:
@@ -1266,6 +1416,7 @@ def _handle_leaky_bucket_algorithm(
     response_callback: Optional[Callable] = None,
     shadow: bool = False,
     cost: int = 1,
+    charge: Optional[_Charge] = None,
 ) -> Any:
     """Handle leaky bucket algorithm logic.
 
@@ -1283,6 +1434,10 @@ def _handle_leaky_bucket_algorithm(
         )
 
         remaining = int(metadata.get("space_remaining", 0)) if metadata else 0
+        if is_allowed and charge is not None:
+            charge.bucket(
+                algorithm_instance, backend_instance, limit_key, limit, period, cost
+            )
 
         # Apply shadow mode.
         decision = handle_shadow_decision(
@@ -1341,6 +1496,7 @@ def _handle_leaky_bucket_algorithm(
             response_callback=response_callback,
             shadow=shadow,
             cost=cost,
+            charge=charge,
         )
 
     if not is_allowed:
@@ -1418,6 +1574,7 @@ def _handle_standard_rate_limiting(
     response_callback: Optional[Callable] = None,
     shadow: bool = False,
     cost: int = 1,
+    charge: Optional[_Charge] = None,
 ) -> Any:
     """Handle standard rate limiting (sliding_window or fixed_window)."""
     # Create context
@@ -1435,6 +1592,8 @@ def _handle_standard_rate_limiting(
     except BackendError as e:
         handler = get_exception_handler()
         return handler(_request, e)
+    if charge is not None and ctx.allowed and ctx.current_count:
+        charge.window(backend_instance, limit_key, period, cost)
 
     # Apply shadow mode and observability in one place.
     decision = handle_shadow_decision(

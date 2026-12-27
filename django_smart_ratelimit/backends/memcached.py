@@ -225,6 +225,24 @@ class MemcachedBackend(BaseBackend):
             return HitResult(True, 0, limit)
         return HitResult(count <= limit, count, max(0, limit - count))
 
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units (see BaseBackend.refund)."""
+        if charged_at is not None and charged_at < time.time() // period * period:
+            return False
+        try:
+            # decr() stops at zero, and returns None for a missing counter.
+            return self._client.decr(self._window_key(key, period), cost) is not None
+        except Exception as e:
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("refund", key, e)
+            return False
+
     def get_count(self, key: str, period: int = 60) -> int:
         """Return the current counter for ``key`` (0 if absent)."""
         mkey = self._window_key(key, period)

@@ -41,6 +41,7 @@ nav:
       - Geographic: geographic.md
       - Multi-Tenant: multi_tenant.md
       - GraphQL: graphql.md
+      - WebSockets: websockets.md
   - Design: design.md
   - Support: support.md
 

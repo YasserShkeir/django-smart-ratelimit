@@ -29,7 +29,7 @@ from .adaptive import (
 )
 
 # Algorithms
-from .algorithms import LeakyBucketAlgorithm, TokenBucketAlgorithm
+from .algorithms import GCRAAlgorithm, LeakyBucketAlgorithm, TokenBucketAlgorithm
 from .algorithms.base import RateLimitAlgorithm
 
 # Authentication utilities
@@ -87,6 +87,7 @@ def ratelimit(
     shadow: bool = False,
     allow_list: Any = None,
     deny_list: Any = None,
+    charge_if: Optional[Callable[[Any, Any], bool]] = None,
 ) -> Callable:
     """Alias for rate_limit decorator.
 
@@ -108,6 +109,7 @@ def ratelimit(
         shadow=shadow,
         allow_list=allow_list,
         deny_list=deny_list,
+        charge_if=charge_if,
     )
 
 
@@ -314,6 +316,7 @@ __all__ = [
     # Algorithms
     "TokenBucketAlgorithm",
     "LeakyBucketAlgorithm",
+    "GCRAAlgorithm",
     "RateLimitAlgorithm",
     # Backends
     "get_backend",

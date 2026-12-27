@@ -133,6 +133,25 @@ RATELIMIT_MONGODB = {
 }
 ```
 
+#### An exact sliding window
+
+By default the sliding window writes one document per request and then counts
+them, so requests arriving at the same moment can miss each other and a few too
+many get in. `atomic_sliding_window` keeps a key's window in one document and
+updates it in one atomic step:
+
+```python
+RATELIMIT_MONGODB = {
+    "host": "localhost",
+    "atomic_sliding_window": True,
+}
+```
+
+It needs MongoDB 4.2 or later, and no replica set. The document holds a
+timestamp for each request in the window and is rewritten on every request, so
+prefer the default for limits in the many thousands. Windows start empty when
+you switch.
+
 ### Database Backend
 
 **Alias**: `database` &nbsp; **Class**: `django_smart_ratelimit.backends.database.DatabaseBackend`
@@ -263,6 +282,9 @@ All backends inherit from `BaseBackend` (`django_smart_ratelimit.backends.base.B
   recorded and a client that keeps retrying while blocked is let back in when
   the window clears. `ahit()` is the async form.
 - `incr(key, period)`: records a request unconditionally and returns the count.
+- `refund(key, period, cost=1, charged_at=None)`: gives back what `hit()` recorded
+  and returns whether it did. `charged_at` is when it was recorded; a charge
+  whose window has ended gets no refund. `arefund()` is the async form.
 - `check_rate_limit(key, limit, period)`: returns a `(allowed, metadata)` tuple,
   where `allowed` is a `bool` and `metadata` is a dict (e.g. `count`, `remaining`).
   It uses `hit()`.
@@ -293,7 +315,7 @@ per unit of cost), which records rejected requests too, as before. The
 `django_smart_ratelimit` logger warns once per backend class when that
 happens.
 
-For `algorithm="token_bucket"`, implement `token_bucket_check` (atomically) and
+For `charge_if`, implement `refund`. For `algorithm="token_bucket"`, implement `token_bucket_check` (atomically) and
 `token_bucket_info`. Without them, a backend that implements `get` and `set`
 gets a generic bucket kept with those, which is not atomic across processes;
 a backend with neither counts token-bucket views in windows.

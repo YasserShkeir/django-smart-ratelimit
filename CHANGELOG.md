@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`@rate_limit(charge_if=...)`**: count a request only if
+  `charge_if(request, response)` says so, for limits on failed logins or on
+  successful calls. A request whose view raises is given back too. Backends have
+  `refund()` / `arefund()`, and the bucket algorithms `refund()`.
+- **`algorithm="gcra"`**: the token bucket's decisions from one stored timestamp
+  per key on Redis; the other backends run it on their token bucket.
+- **`algorithm="sliding_window_counter"`**: a sliding window from two counters,
+  so its cost does not grow with the limit, for the memory, Redis and database
+  backends.
+- **`WebSocketRateLimitMiddleware`** limits WebSocket connections and messages, in
+  Django Channels or any other ASGI application.
+- **An atomic sliding window on MongoDB**: `RATELIMIT_MONGODB =
+  {"atomic_sliding_window": True}`. It needs MongoDB 4.2, not a replica set.
+- `async_redis` runs `token_bucket`, on the same buckets as `redis`. It used to
+  count such views in windows.
+
+### Fixed
+
+- **`@aratelimit` and `async_redis` work with `RATELIMIT_REDIS = {"url": ...}`.**
+  Every check failed with a `TypeError`, so `@aratelimit` answered every request
+  with a 429 (or let every request through with `RATELIMIT_FAIL_OPEN = True`).
+- `@aratelimit` uses the multi backend when `RATELIMIT_BACKENDS` sets one. It
+  used `RATELIMIT_BACKEND` and skipped the failover.
+- The `RateLimit` header could say `w=61` for a 60-second window.
+
 ## [4.16.0] - 2026-12-27
 
 ### Added

@@ -13,11 +13,13 @@ A high-performance rate limiting library for Django. Protects your APIs from abu
 
 - **Sync and Async** -- Dual-mode support with native `@ratelimit` and `@aratelimit` decorators
 - **Enterprise Reliability** -- Built-in circuit breaker, automatic failover, and fail-open strategies
-- **Multiple Algorithms** -- Token bucket, sliding window, fixed window, and leaky bucket
+- **Multiple Algorithms** -- Token bucket, GCRA, sliding window (exact or two-counter), fixed window, and leaky bucket
 - **Flexible Backends** -- Redis (recommended), async Redis, in-memory, MongoDB, Memcached, Django ORM (database), or custom backends
 - **Precise Control** -- Rate limit by IP, user, header, or any custom callable
 - **Shadow Mode** -- Evaluate and log decisions without enforcing them for safe, zero-risk rollouts ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/))
 - **Cost-Based (Weighted) Limiting** -- Charge expensive requests more of the budget via a per-request `cost` ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/))
+- **Count Only What Matters** -- `charge_if` gives a request back after the fact, so that only failed logins or only successful calls count ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/decorator/#count-only-some-requests))
+- **WebSockets** -- Limit connections and messages in Django Channels or any ASGI app ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/websockets/))
 - **CIDR Allow/Deny Lists** -- IPv4/IPv6 allowlists and denylists from inline CIDRs, files, or URL feeds ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/configuration/))
 - **DRF Throttle Adapter** -- Drop-in `BaseThrottle` classes for Django REST Framework ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/drf/))
 - **django-modern-rest Throttles** -- `SmartSyncThrottle` / `SmartAsyncThrottle` for django-modern-rest controllers ([docs](https://django-smart-ratelimit.readthedocs.io/en/latest/dmr/))

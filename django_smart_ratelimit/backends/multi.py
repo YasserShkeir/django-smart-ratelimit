@@ -545,6 +545,22 @@ class MultiBackend(BaseBackend):
         result: HitResult = self._execute_with_fallback("hit", key, period, limit, cost)
         return result
 
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units on the child in use now.
+
+        After a failover that is not the child that was charged, whose own
+        count then expires with its window.
+        """
+        return bool(
+            self._execute_with_fallback("refund", key, period, cost, charged_at)
+        )
+
     def token_bucket_check(
         self,
         key: str,

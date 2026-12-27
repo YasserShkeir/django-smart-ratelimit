@@ -103,8 +103,8 @@ DMR_SETTINGS = {
 | `duration_in_seconds` | required | Window length in seconds, or a dmr `Rate` |
 | `cache_key` | `RemoteAddr()` | dmr cache key: who is counted. When it returns `None`, the request is not checked |
 | `response_headers` | `XRateLimit()`, `RetryAfter()` | dmr header providers for the 429 response |
-| `algorithm` | `None` | `None` to count with the backend's window, `"token_bucket"` or `"leaky_bucket"` |
-| `algorithm_config` | `None` | Token bucket: `bucket_size`, `refill_rate`, `initial_tokens`, `allow_partial`. Leaky bucket: `bucket_capacity`, `leak_rate`, `initial_level`. See [Algorithms](algorithms.md) |
+| `algorithm` | `None` | `None` to count with the backend's window, `"token_bucket"`, `"gcra"` or `"leaky_bucket"` |
+| `algorithm_config` | `None` | Token bucket: `bucket_size`, `refill_rate`, `initial_tokens`, `allow_partial`. GCRA: `burst`. Leaky bucket: `bucket_capacity`, `leak_rate`, `initial_level`. See [Algorithms](algorithms.md) |
 | `backend` | `None` | `None` for the configured backend; a backend name or dotted path (`"redis"`, `"database"`, `"multi"`...); or a backend instance |
 | `cost` | `1` | How many requests one call counts as |
 
@@ -120,12 +120,12 @@ The window (sliding or fixed) belongs to the backend: `RATELIMIT_ALGORITHM`
 sets it, and Memcached always counts with a fixed window. The bucket
 algorithms need a backend that can store a bucket:
 
-| Backend | Window | `token_bucket` | `leaky_bucket` |
+| Backend | Window | `token_bucket`, `gcra` | `leaky_bucket` |
 | --- | --- | --- | --- |
 | `memory` | yes | yes | yes |
 | `redis`, `redis_cluster` | yes | yes | yes |
 | `database` | yes | yes | yes |
-| `async_redis` (for `SmartAsyncThrottle`) | yes | no | no |
+| `async_redis` (for `SmartAsyncThrottle`) | yes | yes | no |
 | `mongodb` | yes | yes (MongoDB 4.2+) | no |
 | `memcached` | yes | no | no |
 | `multi` | yes | when one of its backends does | no |
@@ -170,7 +170,7 @@ same headers for the current usage without counting a request.
 
 ## Keys
 
-The storage key is `dmr:<window|token_bucket|leaky_bucket>:<options>:<dmr key>`.
+The storage key is `dmr:<window|token_bucket|gcra|leaky_bucket>:<options>:<dmr key>`.
 dmr's key covers the endpoint, the HTTP method, the identity from the cache
 key, the limit and the window; `<options>` is a short hash of the algorithm,
 `cost` and `algorithm_config`. So:

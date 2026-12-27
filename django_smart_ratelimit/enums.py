@@ -46,6 +46,8 @@ class Algorithm(StrEnum):
     FIXED_WINDOW = "fixed_window"
     TOKEN_BUCKET = "token_bucket"  # nosec B105
     LEAKY_BUCKET = "leaky_bucket"
+    GCRA = "gcra"
+    SLIDING_WINDOW_COUNTER = "sliding_window_counter"
 
 
 class RateLimitKey(StrEnum):

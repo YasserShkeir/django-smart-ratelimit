@@ -16,7 +16,8 @@ Features:
 import hashlib
 import logging
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 from typing import Any, Dict, Optional, Tuple, cast
 
 # The base of DatabaseError *and* InterfaceError ("connection already closed"),
@@ -37,6 +38,8 @@ from .utils import (
     format_token_bucket_metadata,
     log_backend_operation,
     normalize_key,
+    window_counter_count,
+    window_counter_reset,
 )
 
 logger = logging.getLogger(__name__)
@@ -215,6 +218,57 @@ class DatabaseBackend(BaseBackend):
             return HitResult(True, 0, limit)
         return HitResult(allowed, count, max(0, limit - count))
 
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units (see BaseBackend.refund)."""
+        from ..models import RateLimitCounter, RateLimitEntry
+
+        now = timezone.now()
+        charged = (
+            now
+            if charged_at is None
+            else datetime.fromtimestamp(charged_at, tz=dt_timezone.utc)
+        )
+        try:
+            normalized_key = self._normalize_key(key)
+            if self._algorithm == "sliding_window":
+                ids = list(
+                    RateLimitEntry.objects.filter(
+                        key=normalized_key,
+                        timestamp__gt=now - timedelta(seconds=period),
+                        timestamp__lte=charged,
+                    )
+                    .order_by("-timestamp")
+                    .values_list("pk", flat=True)[:cost]
+                )
+                deleted, _ = RateLimitEntry.objects.filter(pk__in=ids).delete()
+                return deleted > 0
+            with transaction.atomic():
+                counter = (
+                    RateLimitCounter.objects.select_for_update()
+                    .filter(
+                        key=normalized_key,
+                        window_start__lte=charged,
+                        window_end__gt=max(charged, now),
+                    )
+                    .order_by("-window_start")
+                    .first()
+                )
+                if counter is None or counter.count <= 0:
+                    return False
+                counter.count = max(0, counter.count - cost)
+                counter.save(update_fields=["count", "updated_at"])
+                return True
+        except DBError as e:
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("refund", key, e)
+            return False
+
     def _incr_fixed_window(self, key: str, period: int) -> int:
         """Increment counter using fixed window algorithm."""
         return self._hit_fixed_window(key, period, None, 1)[1]
@@ -234,6 +288,10 @@ class DatabaseBackend(BaseBackend):
         seconds_into_period = int(window_start.timestamp()) % period
         window_start = window_start - timedelta(seconds=seconds_into_period)
         window_end = window_start + timedelta(seconds=period)
+        weighted = self._algorithm == "sliding_window_counter"
+        if weighted:
+            # The row still counts as the previous window until then.
+            window_end += timedelta(seconds=period)
 
         with transaction.atomic():
             # Try to get existing counter or create new one
@@ -249,6 +307,18 @@ class DatabaseBackend(BaseBackend):
                 },
             )
             previous = 0 if created else counter.count
+            if weighted:
+                carried = self._previous_window(key, window_start, period, now)
+                estimate = window_counter_count(carried + previous + cost)
+                if limit is None or estimate <= limit:
+                    if not created:
+                        counter.count = cast(int, F("count") + cost)
+                        counter.save(update_fields=["count", "updated_at"])
+                    return True, estimate
+                if created:
+                    counter.count = 0
+                    counter.save(update_fields=["count", "updated_at"])
+                return False, estimate
             if limit is not None and previous + cost > limit:
                 # A rejected request is not counted (issue #99).
                 if created:
@@ -263,6 +333,25 @@ class DatabaseBackend(BaseBackend):
                 counter.refresh_from_db()
 
             return True, counter.count
+
+    def _previous_window(
+        self, key: str, window_start: datetime, period: int, now: datetime
+    ) -> float:
+        """What the window before ``window_start`` still counts for at ``now``.
+
+        See utils.window_counter_state().
+        """
+        from ..models import RateLimitCounter
+
+        count = (
+            RateLimitCounter.objects.filter(
+                key=key, window_start=window_start - timedelta(seconds=period)
+            )
+            .values_list("count", flat=True)
+            .first()
+        )
+        elapsed = (now - window_start).total_seconds() / period
+        return (count or 0) * (1 - elapsed)
 
     def _incr_sliding_window(self, key: str, period: int) -> int:
         """Increment counter using sliding window algorithm."""
@@ -435,8 +524,11 @@ class DatabaseBackend(BaseBackend):
             key=key,
             window_start=window_start,
         ).first()
-
-        return counter.count if counter else 0
+        count = counter.count if counter else 0
+        if self._algorithm == "sliding_window_counter":
+            carried = self._previous_window(key, window_start, period, now)
+            return window_counter_count(carried + count)
+        return count
 
     def _get_count_sliding_window(self, key: str, period: int) -> int:
         """Get count using sliding window algorithm."""
@@ -502,6 +594,21 @@ class DatabaseBackend(BaseBackend):
                 .first()
             )
 
+            if counter and self._algorithm == "sliding_window_counter":
+                # Its rows live for two windows.
+                span = (counter.window_end - counter.window_start).total_seconds()
+                period = int(span) // 2
+                previous = RateLimitCounter.objects.filter(
+                    key=normalized_key,
+                    window_start=counter.window_start - timedelta(seconds=period),
+                ).first()
+                return window_counter_reset(
+                    int(counter.window_start.timestamp()) // period,
+                    counter.count,
+                    previous.count if previous else 0,
+                    period,
+                    timezone.now().timestamp(),
+                )
             if counter:
                 return int(counter.window_end.timestamp())
             return None

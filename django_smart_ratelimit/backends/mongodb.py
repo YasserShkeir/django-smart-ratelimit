@@ -10,7 +10,7 @@ import math
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -51,6 +51,9 @@ except ImportError:
     WriteConcernError = None
 
 logger = logging.getLogger(__name__)
+
+# Used as the limit by calls that always record.
+_NO_LIMIT = 2**52
 
 
 class MongoDBBackend(BaseBackend):
@@ -113,6 +116,8 @@ class MongoDBBackend(BaseBackend):
             "min_pool_size": 0,
             "max_idle_time": 30000,  # 30 seconds
             "algorithm": "sliding_window",  # or "fixed_window"
+            # Keep a key's window in one document, updated atomically.
+            "atomic_sliding_window": False,
             **mongo_config,
             **kwargs,
         }
@@ -323,11 +328,13 @@ class MongoDBBackend(BaseBackend):
         We therefore keep the two-step form so the backend works on standalone
         servers; the resulting under-count is bounded by concurrency and
         self-corrects on the next request. Deployments that need exact counts
-        under heavy concurrency should run a replica set and wrap these calls in
-        a session transaction.
+        under heavy concurrency can set ``atomic_sliding_window``, which needs
+        no replica set (see :meth:`_hit_atomic_window`).
         """
         if not self._ensure_connected():
             raise ImproperlyConfigured("MongoDB collection not initialized")
+        if self.config["atomic_sliding_window"]:
+            return self._hit_atomic_window(key, period, limit, cost)
 
         now = get_current_datetime()
         expires_at = now + timedelta(seconds=period)
@@ -359,6 +366,160 @@ class MongoDBBackend(BaseBackend):
             return False, count
 
         return True, count
+
+    def _hit_atomic_window(
+        self, key: str, period: int, limit: Optional[int], cost: int
+    ) -> Tuple[bool, int]:
+        """The sliding window in one document: atomic on a standalone server.
+
+        The document holds the timestamps of the admitted requests, so it is
+        rewritten on each hit and grows with the limit (about 11 bytes a
+        request). Update pipelines need MongoDB 4.2 or later.
+        """
+        now = get_current_timestamp()
+        room = _NO_LIMIT if limit is None else limit
+        update = [
+            {
+                "$set": {
+                    "hits": {
+                        "$filter": {
+                            "input": {"$ifNull": ["$hits", []]},
+                            "cond": {"$gt": ["$$this", now - period]},
+                        }
+                    }
+                }
+            },
+            {"$set": {"count": {"$add": [{"$size": "$hits"}, cost]}}},
+            {
+                "$set": {
+                    "allowed": {"$lte": ["$count", room]},
+                    "hits": {
+                        "$cond": [
+                            {"$lte": ["$count", room]},
+                            {"$concatArrays": ["$hits", [now] * cost]},
+                            "$hits",
+                        ]
+                    },
+                    "period": period,
+                    "expires_at": get_current_datetime() + timedelta(seconds=period),
+                }
+            },
+        ]
+        for attempt in range(3):
+            try:
+                doc = self._counter_collection.find_one_and_update(
+                    {"key": f"{key}:sliding_window"},
+                    update,
+                    projection={"allowed": 1, "count": 1},
+                    upsert=True,
+                    return_document=pymongo.ReturnDocument.AFTER,
+                )
+                break
+            except DuplicateKeyError:
+                # A concurrent first request created the document; use it.
+                if attempt == 2:
+                    raise
+        return bool(doc["allowed"]), int(doc["count"])
+
+    def _atomic_window_hits(self, key: str, period: Optional[int] = None) -> List:
+        """The live timestamps of the one-document window, oldest first."""
+        doc = self._counter_collection.find_one({"key": f"{key}:sliding_window"})
+        if not doc:
+            return []
+        since = get_current_timestamp() - (period or doc["period"])
+        return [hit for hit in doc["hits"] if hit > since]
+
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units (see BaseBackend.refund)."""
+        now = get_current_timestamp()
+        charged_at = now if charged_at is None else charged_at
+        try:
+            if not self._ensure_connected():
+                raise ImproperlyConfigured("MongoDB backend not properly initialized")
+            if self.config["algorithm"] == "fixed_window":
+                window_start, _ = get_window_times(period, align_to_clock=True)
+                if charged_at < window_start.timestamp():
+                    return False
+                result = self._counter_collection.update_one(
+                    {"key": key, "window_start": window_start, "count": {"$gte": cost}},
+                    {"$inc": {"count": -cost}},
+                )
+                return result.modified_count > 0
+            if self.config["atomic_sliding_window"]:
+                return self._refund_atomic_window(key, period, cost, charged_at)
+            charged = datetime.fromtimestamp(charged_at, tz=timezone.utc)
+            entries = self._collection.find(
+                {
+                    "key": key,
+                    "timestamp": {
+                        "$gte": get_current_datetime() - timedelta(seconds=period),
+                        "$lte": charged,
+                    },
+                },
+                {"_id": 1},
+            )
+            ids = [
+                entry["_id"]
+                for entry in entries.sort("timestamp", pymongo.DESCENDING).limit(cost)
+            ]
+            return self._collection.delete_many({"_id": {"$in": ids}}).deleted_count > 0
+        except Exception as e:
+            logger.error(f"Error refunding key {key}: {e}")
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("refund", key, e)
+            return False
+
+    def _refund_atomic_window(
+        self, key: str, period: int, cost: int, charged_at: float
+    ) -> bool:
+        """Drop the ``cost`` latest timestamps up to ``charged_at``."""
+        since = get_current_timestamp() - period
+
+        def pick(condition: Dict[str, Any]) -> Dict[str, Any]:
+            return {"$filter": {"input": "$hits", "cond": condition}}
+
+        before = pick(
+            {"$and": [{"$gt": ["$$this", since]}, {"$lte": ["$$this", charged_at]}]}
+        )
+        keep = {"$max": [0, {"$subtract": [{"$size": "$_before"}, cost]}]}
+        doc = self._counter_collection.find_one_and_update(
+            {"key": f"{key}:sliding_window"},
+            [
+                {
+                    "$set": {
+                        "_before": before,
+                        "_after": pick({"$gt": ["$$this", charged_at]}),
+                    }
+                },
+                {
+                    "$set": {
+                        "refunded": {"$subtract": [{"$size": "$_before"}, keep]},
+                        "hits": {
+                            "$concatArrays": [
+                                {
+                                    "$cond": [
+                                        {"$gt": [keep, 0]},
+                                        {"$slice": ["$_before", {"$max": [1, keep]}]},
+                                        [],
+                                    ]
+                                },
+                                "$_after",
+                            ]
+                        },
+                    }
+                },
+                {"$unset": ["_before", "_after"]},
+            ],
+            projection={"refunded": 1},
+            return_document=pymongo.ReturnDocument.AFTER,
+        )
+        return bool(doc and doc["refunded"] > 0)
 
     def _incr_fixed_window(self, key: str, period: int) -> int:
         """Increment counter for fixed window algorithm."""
@@ -672,6 +833,8 @@ class MongoDBBackend(BaseBackend):
                 if counter and self._ensure_utc_aware(counter["window_end"]) > now:
                     return counter["count"]
                 return 0
+            elif self.config["atomic_sliding_window"]:
+                return len(self._atomic_window_hits(key, period))
             else:
                 # For sliding window, count recent entries
                 window_start = get_current_datetime() - timedelta(seconds=period)
@@ -716,6 +879,14 @@ class MongoDBBackend(BaseBackend):
                         self._ensure_utc_aware(counter["window_end"]).timestamp()
                     )
                 return None
+            elif self.config["atomic_sliding_window"]:
+                hits = self._atomic_window_hits(key)
+                if not hits:
+                    return None
+                doc = self._counter_collection.find_one(
+                    {"key": f"{key}:sliding_window"}, {"period": 1}
+                )
+                return int(hits[0] + doc["period"]) if doc else None
             else:
                 # For sliding window, find the earliest expiry still ahead (an
                 # expired entry the TTL index has not removed yet hid it).
@@ -751,7 +922,7 @@ class MongoDBBackend(BaseBackend):
 
             # Remove counters (and the token bucket) for this key
             self._counter_collection.delete_many(
-                {"key": {"$in": [key, f"{key}:token_bucket"]}}
+                {"key": {"$in": [key, f"{key}:token_bucket", f"{key}:sliding_window"]}}
             )
 
             logger.debug(f"Reset rate limit for key: {key}")

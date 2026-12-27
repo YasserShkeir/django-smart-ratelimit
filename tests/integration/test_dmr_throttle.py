@@ -270,7 +270,7 @@ def test_redis_down_at_startup_follows_fail_open(fail_open, expected):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"algorithm": "gcra"},
+        {"algorithm": "no_such"},
         # The window belongs to the backend (RATELIMIT_ALGORITHM).
         {"algorithm": "sliding_window"},
         {"algorithm": "fixed_window"},
@@ -312,6 +312,9 @@ def test_bucket_on_a_backend_that_cannot_run_it_is_refused(algorithm, backend):
         ("token_bucket", "redis"),
         # It had no token bucket, so it was refused (4.14).
         ("token_bucket", "mongodb"),
+        ("token_bucket", "async_redis"),
+        ("gcra", "redis"),
+        ("gcra", "database"),
         ("leaky_bucket", "database"),
         ("leaky_bucket", "redis"),
         ("leaky_bucket", "memory"),
@@ -344,7 +347,8 @@ _CHILD = {
         (["memory", "memcached"], True),
         (["unknown", "redis"], True),
         (["memcached"], False),
-        (["memcached", "async_redis", "unknown"], False),
+        (["memcached", "async_redis"], True),
+        (["memcached", "unknown"], False),
     ],
 )
 # None: the multi backend is the default once RATELIMIT_MULTI_BACKENDS is set.

@@ -128,6 +128,22 @@ class LeakyBucketAlgorithm(RateLimitAlgorithm):
                 backend, key, bucket_capacity, leak_rate, request_cost
             )
 
+    def refund(
+        self, backend: Any, key: str, limit: int, period: int, cost: int = 1
+    ) -> bool:
+        """
+        Take ``cost`` back out of the bucket (backends with a native one only).
+
+        A check for minus ``cost``: it always fits, and the next check treats a
+        level below zero as empty.
+        """
+        capacity = self.bucket_capacity if self.bucket_capacity is not None else limit
+        leak_rate = self.leak_rate if self.leak_rate is not None else (limit / period)
+        if capacity <= 0 or cost <= 0 or not hasattr(backend, "leaky_bucket_check"):
+            return False
+        backend.leaky_bucket_check(key, capacity, leak_rate, -cost)
+        return True
+
     def get_info(
         self, _backend: Any, _key: str, _limit: int, _period: int, **_kwargs: Any
     ) -> Dict[str, Any]:

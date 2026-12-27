@@ -137,8 +137,9 @@ request rather than crashing the view.
 
 ## Choosing an Algorithm
 
-Set the `algorithm` attribute to `"sliding_window"` (default), `"fixed_window"`,
-or `"token_bucket"`:
+Set the `algorithm` attribute to `"token_bucket"`, `"gcra"` or `"leaky_bucket"`. Any
+other value, including the default `"sliding_window"`, counts with the backend's
+own window algorithm (see [Algorithms](algorithms.md#fixed-window-algorithm)):
 
 ```python
 class BurstyThrottle(SmartRateLimitThrottle):
