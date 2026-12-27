@@ -134,6 +134,54 @@ def is_exempt_request(
     return False
 
 
+# The one policy a response describes: the limit its X-RateLimit-* headers show.
+_POLICY_NAME = '"default"'
+
+
+def _add_standard_headers(
+    response: HttpResponse,
+    limit: Any,
+    available: float,
+    window: float,
+    period: Optional[float],
+) -> None:
+    """
+    Add ``RateLimit`` and ``RateLimit-Policy``, if RATELIMIT_STANDARD_HEADERS is on.
+
+    The syntax is that of draft-ietf-httpapi-ratelimit-headers-12: ``a`` is the
+    available quota and ``w`` the seconds it has to last; in the policy, ``q``
+    is the quota and ``w`` its period.
+
+    Args:
+        response: HTTP response object
+        limit: Rate limit value
+        available: Requests (or tokens) left
+        window: Seconds the available quota has to last
+        period: Period of the limit in seconds, when the caller knows it
+    """
+    from .config import get_settings
+
+    if not get_settings().standard_headers:
+        return
+    # The draft asks servers to leave these off redirects, which a client
+    # reading "nothing left" might otherwise not follow.
+    if 300 <= getattr(response, "status_code", 200) < 400:
+        return
+    quota = int(_coerce_finite_float(limit, 0.0))
+    seconds = int(_coerce_finite_float(period, 0.0))
+    # A deny-list rejection has no limit and no period: there is no policy.
+    if quota <= 0 and seconds <= 0:
+        return
+
+    policy = f"{_POLICY_NAME};q={max(0, quota)}"
+    if seconds > 0:
+        policy += f";w={seconds}"
+    response.headers["RateLimit-Policy"] = policy
+    response.headers["RateLimit"] = (
+        f"{_POLICY_NAME};a={max(0, int(available))};w={max(0, math.ceil(window))}"
+    )
+
+
 def add_rate_limit_headers(
     response: HttpResponse,
     limit: int,
@@ -149,7 +197,8 @@ def add_rate_limit_headers(
         limit: Rate limit value
         remaining: Remaining requests
         reset_time: Reset timestamp (optional)
-        period: Period in seconds (used if reset_time not provided)
+        period: Period in seconds. Gives the reset time if ``reset_time`` is not
+            provided, and the window of the ``RateLimit-Policy`` header.
     """
     if hasattr(response, "headers"):
         response.headers["X-RateLimit-Limit"] = str(limit)
@@ -171,6 +220,14 @@ def add_rate_limit_headers(
             # Add Retry-After header only for 429 responses when rate limited
             if remaining <= 0 and getattr(response, "status_code", 200) == 429:
                 response.headers["Retry-After"] = str(period)
+
+        if reset_time is not None:
+            # Whole seconds on both sides, as in Retry-After above.
+            now = int(time.time())
+            window = int(_coerce_finite_float(reset_time, now)) - now
+        else:
+            window = int(_coerce_finite_float(period, 0.0))
+        _add_standard_headers(response, limit, remaining, window, period)
 
 
 def _coerce_finite_float(value: Any, default: float) -> float:
@@ -324,6 +381,12 @@ def add_token_bucket_headers(
     # (3 left) but not enough for the request (costs 5). It is deliberately not
     # written on a request the limiter allowed, whatever status the view then
     # chose: that response's Retry-After belongs to the view.
+    window = _coerce_finite_float(metadata.get("time_to_refill"), period_seconds)
+    if tokens_remaining < 1 and refill_rate > 0:
+        # Empty, though this request was served: the wait is for the next token,
+        # not for a full bucket.
+        tokens = _coerce_finite_float(metadata.get("tokens_remaining"), 0.0)
+        window = min(window, (1 - max(0.0, tokens)) / refill_rate)
     if _limiter_rejected(response, tokens_remaining, rate_limited):
         # A refill_rate of 0 means the bucket never refills. Producers spell
         # that either `inf` (backends/utils) or `0` (algorithms/token_bucket,
@@ -347,6 +410,9 @@ def add_token_bucket_headers(
         # Round up: waiting a fraction of a second short would just 429 again.
         retry_after = max(1, int(math.ceil(min(time_to_refill, ceiling))))
         response.headers["Retry-After"] = str(retry_after)
+        window = retry_after
+
+    _add_standard_headers(response, limit, tokens_remaining, window, period_seconds)
 
     # Token bucket specific headers
     response.headers["X-RateLimit-Bucket-Size"] = _format_header_number(bucket_size)

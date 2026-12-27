@@ -22,6 +22,7 @@ migrations applied.
 
 import functools
 import logging
+import math
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -154,6 +155,52 @@ def get_quota_usage(key: str, scope: str = "") -> Optional[Dict[str, Any]]:
     }
 
 
+def refund_quota(
+    key: str,
+    cost: int = 1,
+    scope: str = "",
+    reset_at: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    """Give ``cost`` units back to the quota for ``key``.
+
+    Use it after :func:`consume_quota`, with the same key and scope, when the
+    work was cheaper than charged or failed. Usage never drops below zero.
+
+    Args:
+        key: The key given to :func:`consume_quota`.
+        cost: Units to give back. 0 changes nothing; a negative value raises.
+        scope: The scope given to :func:`consume_quota`.
+        reset_at: ``info["reset_at"]`` of the charge. When given, a refund that
+            arrives after that period ended is dropped, so it cannot reduce the
+            next period's usage.
+
+    Returns:
+        The usage after the refund, as :func:`get_quota_usage` does, or ``None``
+        if there was no charge left to refund.
+    """
+    from django.db import transaction
+
+    from .models import Quota
+
+    if cost < 0:
+        raise ValueError(f"A refund cannot be negative, got {cost}")
+    with transaction.atomic():
+        row = Quota.objects.select_for_update().filter(key=key, scope=scope).first()
+        if row is None or timezone.now() >= row.reset_at:
+            return None
+        if reset_at is not None and row.reset_at != reset_at:
+            return None
+        row.used = max(0, row.used - cost)
+        row.save()
+    return {
+        "used": row.used,
+        "limit": row.limit,
+        "remaining": max(0, row.limit - row.used),
+        "reset_at": row.reset_at,
+        "period": row.period,
+    }
+
+
 def reset_quota(key: str, scope: str = "") -> None:
     """Delete the stored quota usage for ``key`` (next request starts fresh)."""
     from .models import Quota
@@ -170,6 +217,7 @@ def quota(
     cost: Union[int, Callable[..., int]] = 1,
     block: bool = True,
     response_callback: Optional[Callable] = None,
+    charge_if: Optional[Callable[[Any, Any], bool]] = None,
 ) -> Callable:
     """Enforce a cumulative usage quota for ``key``.
 
@@ -181,6 +229,9 @@ def quota(
         cost: Units charged per request (int or ``(request) -> int``), at least 1.
         block: When True, an over-quota request gets a 429; else it passes.
         response_callback: Optional ``(request) -> HttpResponse`` for the 429.
+        charge_if: Optional ``(request, response) -> bool``. The request is
+            charged on entry, so concurrent requests cannot overrun the quota,
+            and refunded when this returns False or the view raises.
     """
 
     # An ``async def`` key is awaited on the event loop (async views only).
@@ -192,7 +243,31 @@ def quota(
         if generated is None:
             generated = generate_key(key, request, *args, **kwargs)
         req_cost = cost(request) if callable(cost) else cost
-        return f"quota:{generated}", int(req_cost)
+        # As consume_quota() charges it, so a refund gives back the same.
+        return f"quota:{generated}", max(1, int(req_cost))
+
+    def _over_quota(request: Any, info: Dict[str, Any]) -> Any:
+        response = _create_rate_limit_response(
+            _OVER_QUOTA_MESSAGE,
+            request=request,
+            response_callback=response_callback,
+        )
+        if getattr(response, "status_code", None) == 429:
+            wait = (info["reset_at"] - timezone.now()).total_seconds()
+            response.headers.setdefault("Retry-After", str(max(1, math.ceil(wait))))
+        return response
+
+    def _settle(
+        request: Any, response: Any, quota_key: str, cost: int, info: Dict[str, Any]
+    ) -> None:
+        """Refund the charge unless ``charge_if`` keeps it (None: view raised)."""
+        try:
+            if response is not None and charge_if and charge_if(request, response):
+                return
+            refund_quota(quota_key, cost, scope, reset_at=info["reset_at"])
+        except Exception:
+            # The view has run: its response matters more than the refund.
+            logger.exception("Could not settle the quota charge for %s", quota_key)
 
     def decorator(func: Callable) -> Callable:
         if key_is_async and not iscoroutinefunction(func):
@@ -214,18 +289,27 @@ def quota(
                 # The key and cost resolve in the quota's worker thread: a user
                 # key (the lazy request.user) may query the ORM, which Django
                 # forbids on the event loop.
-                def _consume() -> Tuple[bool, Dict[str, Any]]:
+                def _consume() -> Tuple[str, int, bool, Dict[str, Any]]:
                     quota_key, req_cost = _resolve(request, args, kwargs, awaited_key)
-                    return consume_quota(quota_key, limit, period, scope, req_cost)
-
-                allowed, _ = await sync_to_async(_consume)()
-                if not allowed and block:
-                    return _create_rate_limit_response(
-                        _OVER_QUOTA_MESSAGE,
-                        request=request,
-                        response_callback=response_callback,
+                    return (
+                        quota_key,
+                        req_cost,
+                        *consume_quota(quota_key, limit, period, scope, req_cost),
                     )
-                return await func(*args, **kwargs)
+
+                quota_key, req_cost, allowed, info = await sync_to_async(_consume)()
+                if not allowed and block:
+                    return _over_quota(request, info)
+                if charge_if is None or not allowed:
+                    return await func(*args, **kwargs)
+                settle = sync_to_async(_settle)
+                try:
+                    response = await func(*args, **kwargs)
+                except Exception:
+                    await settle(request, None, quota_key, req_cost, info)
+                    raise
+                await settle(request, response, quota_key, req_cost, info)
+                return response
 
             return awrapper
 
@@ -235,14 +319,18 @@ def quota(
             if request is None:
                 return func(*args, **kwargs)
             quota_key, req_cost = _resolve(request, args, kwargs)
-            allowed, _ = consume_quota(quota_key, limit, period, scope, req_cost)
+            allowed, info = consume_quota(quota_key, limit, period, scope, req_cost)
             if not allowed and block:
-                return _create_rate_limit_response(
-                    _OVER_QUOTA_MESSAGE,
-                    request=request,
-                    response_callback=response_callback,
-                )
-            return func(*args, **kwargs)
+                return _over_quota(request, info)
+            if charge_if is None or not allowed:
+                return func(*args, **kwargs)
+            try:
+                response = func(*args, **kwargs)
+            except Exception:
+                _settle(request, None, quota_key, req_cost, info)
+                raise
+            _settle(request, response, quota_key, req_cost, info)
+            return response
 
         return wrapper
 

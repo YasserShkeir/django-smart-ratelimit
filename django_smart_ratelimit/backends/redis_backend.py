@@ -1677,6 +1677,66 @@ class AsyncRedisBackend(BaseBackend):
             "last_leak": last_leak,
         }
 
+    async def aget_count(self, key: str, period: int = 60) -> int:
+        """Async get_count (mirrors the sync backend)."""
+        normalized_key = normalize_key(key, self.key_prefix)
+        try:
+            client = await self._get_client()
+            if self.algorithm == "sliding_window":
+                window_start = get_current_timestamp() - period
+                return int(await client.zcount(normalized_key, window_start, "+inf"))
+            # The key _acount() writes: clock-aligned windows have a suffix.
+            count = await client.get(
+                normalized_key + get_time_bucket_key_suffix(period)
+            )
+            return int(count) if count else 0
+        except Exception as e:
+            self.client = None
+            log_backend_operation(
+                "async_get_count_error",
+                f"Failed to get count for key {key}: {e}",
+                level="error",
+            )
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("aget_count", key, e)
+            return 0
+
+    async def aget_reset_time(self, key: str) -> Optional[int]:
+        """Async get_reset_time (mirrors the sync backend)."""
+        try:
+            client = await self._get_client()
+            ttl = await client.ttl(normalize_key(key, self.key_prefix))
+        except Exception as e:
+            self.client = None
+            log_backend_operation(
+                "async_get_reset_time_error",
+                f"Failed to get reset time for key {key}: {e}",
+                level="error",
+            )
+            return None
+        if ttl <= 0:
+            return None
+        return int(calculate_expiry(get_current_timestamp(), ttl))
+
+    async def areset(self, key: str) -> None:
+        """Async reset: the key, its fixed-window counters and its buckets."""
+        normalized_key = normalize_key(key, self.key_prefix)
+        try:
+            client = await self._get_client()
+            keys = [normalized_key]
+            async for found in client.scan_iter(match=f"{normalized_key}:*"):
+                keys.append(found)
+            await client.delete(*keys)
+        except Exception as e:
+            self.client = None
+            log_backend_operation(
+                "async_reset_error",
+                f"Failed to reset key {key}: {e}",
+                level="error",
+            )
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("areset", key, e)
+
     # Implement abstract methods
     def incr(self, key: str, period: int) -> int:
         """

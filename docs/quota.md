@@ -16,7 +16,7 @@ def api_view(request):
 ```
 
 When the quota is exhausted, further requests get a `429` until the period
-resets.
+resets, with the seconds left in `Retry-After`.
 
 ## Setup
 
@@ -54,6 +54,39 @@ Named periods are **calendar-aligned** — "month" means the quota resets on the
 | `cost` | `1` | Units charged per request — an int or `(request) -> int`. A value below 1 is charged as 1. |
 | `block` | `True` | When `True`, an over-quota request gets a `429`; when `False`, it passes (usage is still tracked). |
 | `response_callback` | `None` | Optional `(request) -> HttpResponse` for the over-quota response. |
+| `charge_if` | `None` | Optional `(request, response) -> bool`. When it returns `False`, or the view raises, the charge is given back. See [Charge only for success](#charge-only-for-success). |
+
+## Charge only for success
+
+```python
+@quota(key="user", limit=10000, period="month",
+       charge_if=lambda request, response: response.status_code < 400)
+def generate_report(request): ...
+```
+
+The request is charged when it arrives, so requests running at the same time
+cannot overrun the quota together, and the charge is given back afterwards if
+`charge_if` returns `False` or the view raises an exception. If `charge_if`
+itself fails, the error is logged and the charge stays.
+
+Failed requests are then free, so add a `@rate_limit` to the view if failing is
+expensive for you.
+
+When the real cost is known only at the end, charge an estimate and give back
+the difference:
+
+```python
+from django_smart_ratelimit import consume_quota, refund_quota
+
+allowed, info = consume_quota("user:42", limit=10000, period="month", cost=100)
+if allowed:
+    used = run_job()
+    refund_quota("user:42", max(0, 100 - used), reset_at=info["reset_at"])
+```
+
+`reset_at` makes a refund that arrives in the next period do nothing. Usage never
+drops below zero. `@quota` stores its keys with a `quota:` prefix
+(`"quota:user:42"`), so use that form to refund a charge made by the decorator.
 
 ## Usage introspection
 

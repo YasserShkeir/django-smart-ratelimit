@@ -65,6 +65,10 @@ class RateLimitSettings:
     # or a template name string to render (e.g. "429.html")
     ratelimit_response_handler: Optional[str] = None
 
+    # Also send the IETF draft's RateLimit and RateLimit-Policy headers next to
+    # the X-RateLimit-* ones.
+    standard_headers: bool = False
+
     # Circuit breaker
     circuit_breaker_config: Dict[str, Any] = field(default_factory=dict)
     circuit_breaker_storage: str = "memory"
@@ -162,6 +166,9 @@ class RateLimitSettings:
             geoip_path=getattr(django_settings, "RATELIMIT_GEOIP_PATH", None),
             exception_handler=getattr(
                 django_settings, "RATELIMIT_EXCEPTION_HANDLER", None
+            ),
+            standard_headers=bool(
+                getattr(django_settings, "RATELIMIT_STANDARD_HEADERS", False)
             ),
             ratelimit_response_handler=getattr(
                 django_settings, "RATELIMIT_RESPONSE_HANDLER", None
