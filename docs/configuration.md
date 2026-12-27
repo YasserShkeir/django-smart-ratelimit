@@ -196,6 +196,34 @@ present forwarded header is trusted (the historical behavior).
 or list it in `SILENCED_SYSTEM_CHECKS`. See the deployment guide for the
 security rationale.
 
+### Standard `RateLimit` headers
+
+```python
+RATELIMIT_STANDARD_HEADERS = True  # default: False
+```
+
+Responses then carry the headers of the IETF draft as well as `X-RateLimit-*`:
+
+```http
+RateLimit-Policy: "default";q=100;w=60
+RateLimit: "default";a=42;w=17
+```
+
+The policy allows `q` requests per `w` seconds. Right now `a` requests are left,
+to last for the next `w` seconds. With `token_bucket`, `a` is the number of
+tokens, which can be more than `q` when `bucket_size` is larger than the rate,
+and `w` is the time until the bucket is full, or until the next token when it is
+empty (on a `429`, the same wait as `Retry-After`).
+
+The headers describe the same limit as the `X-RateLimit-*` headers beside them.
+They are left off redirects, as the draft asks, and off deny-list rejections,
+which have no limit to describe. DRF throttles send no such headers;
+[django-modern-rest](dmr.md) has its own setting.
+
+This follows `draft-ietf-httpapi-ratelimit-headers-12`. It is not a finished
+standard: earlier drafts used other parameter names (`r` and `t`), and the syntax
+here will follow the draft if it changes again.
+
 ### IP network masks
 
 By default every client address has its own counter. A client given a whole

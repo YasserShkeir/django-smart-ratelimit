@@ -501,6 +501,18 @@ class BaseBackend(ErrorHandlingMixin, ABC):
         """
         return await sync_to_async(self.get_count)(key, period)
 
+    async def aget_reset_time(self, key: str) -> Optional[int]:
+        """
+        Async version of get_reset_time.
+        """
+        return await sync_to_async(self.get_reset_time)(key)
+
+    async def areset(self, key: str) -> None:
+        """
+        Async version of reset.
+        """
+        await sync_to_async(self.reset)(key)
+
     async def acheck_batch(
         self,
         checks: List[Dict[str, Any]],

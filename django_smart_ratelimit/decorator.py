@@ -320,6 +320,19 @@ def _get_reset_time(backend_instance: Any, limit_key: str, period: int) -> int:
         return _get_first_aligned_reset_time(limit_key, period)
 
 
+def _global_limit_response(request: Optional[Any]) -> Optional[HttpResponse]:
+    """Build the ``RATELIMIT_RESPONSE_HANDLER`` response, or None without one."""
+    try:
+        from .config import get_settings
+
+        handler_path = get_settings().ratelimit_response_handler
+        if handler_path:
+            return _invoke_global_response_handler(handler_path, request)
+    except Exception as e:
+        logger.warning("Global RATELIMIT_RESPONSE_HANDLER failed: %s", e)
+    return None
+
+
 def _create_rate_limit_response(
     message: Optional[str] = None,
     request: Optional[Any] = None,
@@ -348,16 +361,9 @@ def _create_rate_limit_response(
             logger.warning("Custom response_callback failed: %s", e)
 
     # 2. Global handler from settings
-    try:
-        from .config import get_settings
-
-        handler_path = get_settings().ratelimit_response_handler
-        if handler_path:
-            response = _invoke_global_response_handler(handler_path, request)
-            if response is not None:
-                return response
-    except Exception as e:
-        logger.warning("Global RATELIMIT_RESPONSE_HANDLER failed: %s", e)
+    response = _global_limit_response(request)
+    if response is not None:
+        return response
 
     # 3. Content negotiation: return JSON for API clients
     if request is not None:
@@ -833,7 +839,7 @@ def rate_limit(
                         if bucket_metadata is not None and _algorithm == "leaky_bucket":
                             # The sync path's leaky-bucket headers.
                             add_rate_limit_headers(
-                                response, limit, remaining, bucket_reset
+                                response, limit, remaining, bucket_reset, period
                             )
                         elif bucket_metadata is not None:
                             add_token_bucket_headers(
@@ -845,7 +851,9 @@ def rate_limit(
                             )
                         else:
                             reset_time = int(time.time() + period)
-                            add_rate_limit_headers(response, limit, 0, reset_time)
+                            add_rate_limit_headers(
+                                response, limit, 0, reset_time, period
+                            )
                         return response
                     # Non-blocking: mark the request so the view can detect the
                     # soft-limit breach, mirroring the sync paths.
@@ -861,7 +869,9 @@ def rate_limit(
                 # this response is the view's business, not the limiter's.
                 if hasattr(response, "headers"):
                     if bucket_metadata is not None and _algorithm == "leaky_bucket":
-                        add_rate_limit_headers(response, limit, remaining, bucket_reset)
+                        add_rate_limit_headers(
+                            response, limit, remaining, bucket_reset, period
+                        )
                     elif bucket_metadata is not None:
                         add_token_bucket_headers(
                             response,
@@ -872,7 +882,9 @@ def rate_limit(
                         )
                     elif "X-RateLimit-Limit" not in response.headers:
                         reset_time = int(time.time() + period)
-                        add_rate_limit_headers(response, limit, remaining, reset_time)
+                        add_rate_limit_headers(
+                            response, limit, remaining, reset_time, period
+                        )
 
                 return response
 
@@ -1306,7 +1318,7 @@ def _handle_leaky_bucket_algorithm(
                 request=_request,
                 response_callback=response_callback,
             )
-            add_rate_limit_headers(response, limit, remaining, reset_time)
+            add_rate_limit_headers(response, limit, remaining, reset_time, period)
             return response
 
     except Exception as e:
@@ -1339,7 +1351,7 @@ def _handle_leaky_bucket_algorithm(
             args[0].rate_limit_exceeded = True
 
     response = func(*args, **kwargs)
-    add_rate_limit_headers(response, limit, remaining, reset_time)
+    add_rate_limit_headers(response, limit, remaining, reset_time, period)
     return response
 
 
@@ -1451,7 +1463,9 @@ def _handle_standard_rate_limiting(
                 request=_request,
                 response_callback=response_callback,
             )
-            add_rate_limit_headers(response, ctx.limit, ctx.remaining, ctx.reset_time)
+            add_rate_limit_headers(
+                response, ctx.limit, ctx.remaining, ctx.reset_time, ctx.period
+            )
             return response
         else:
             # Add rate limit headers but don't block
@@ -1462,7 +1476,9 @@ def _handle_standard_rate_limiting(
 
             # Execute function
             response = func(*args, **kwargs)
-            add_rate_limit_headers(response, ctx.limit, ctx.remaining, ctx.reset_time)
+            add_rate_limit_headers(
+                response, ctx.limit, ctx.remaining, ctx.reset_time, ctx.period
+            )
             return response
 
     # Execute the original function
@@ -1474,6 +1490,7 @@ def _handle_standard_rate_limiting(
         ctx.limit,
         ctx.remaining,
         ctx.reset_time,
+        ctx.period,
     )
     return response
 
@@ -1672,17 +1689,19 @@ def aratelimit(
                 # fail closed (deny), not silently allow every request.
                 fail_open = getattr(backend_instance, "fail_open", True)
                 if not fail_open:
-                    response = HttpResponseTooManyRequests(
-                        get_rate_limit_error_message()
-                    )
-                    add_rate_limit_headers(response, limit, 0, reset_time)
+                    response = _global_limit_response(
+                        request
+                    ) or HttpResponseTooManyRequests(get_rate_limit_error_message())
+                    add_rate_limit_headers(response, limit, 0, reset_time, period)
                     return response
                 allowed = True
                 remaining = limit  # Assume full quota on error (fail open)
 
             if not allowed and block:
-                response = HttpResponseTooManyRequests(get_rate_limit_error_message())
-                add_rate_limit_headers(response, limit, 0, reset_time)
+                response = _global_limit_response(
+                    request
+                ) or HttpResponseTooManyRequests(get_rate_limit_error_message())
+                add_rate_limit_headers(response, limit, 0, reset_time, period)
                 return response
 
             # Set flag on request for non-blocking mode
@@ -1694,7 +1713,7 @@ def aratelimit(
 
             # Add rate limit headers to the response
             if hasattr(response, "__setitem__"):
-                add_rate_limit_headers(response, limit, remaining, reset_time)
+                add_rate_limit_headers(response, limit, remaining, reset_time, period)
 
             return response
 

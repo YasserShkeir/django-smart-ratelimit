@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.16.0] - 2026-12-27
+
+### Added
+
+- **`RATELIMIT_STANDARD_HEADERS = True` also sends the IETF draft's `RateLimit`
+  and `RateLimit-Policy` headers** next to `X-RateLimit-*`, from the decorators
+  and the middleware. Off by default. The syntax follows
+  draft-ietf-httpapi-ratelimit-headers-12, which may still change.
+- **`problem_details`**, a ready-made 429 with an RFC 9457
+  `application/problem+json` body, for `RATELIMIT_RESPONSE_HANDLER` or
+  `response_callback`.
+- **`refund_quota()`** gives usage back to a quota, and **`@quota(charge_if=...)`**
+  refunds a request that failed. Since 4.15.1 a negative cost no longer does.
+- A `429` from `@quota` carries `Retry-After`: the seconds until the quota
+  resets. A `Retry-After` set by your own response is kept.
+- `aget_reset_time()` and `areset()` on every backend.
+
+### Fixed
+
+- **The middleware and `@aratelimit` now use `RATELIMIT_RESPONSE_HANDLER`.** They
+  ignored it and always answered with the plain-text 429. Without the setting
+  their response is unchanged; with it, check that your handler suits requests
+  the middleware rejects (no view has run, and `request.user` may not be set).
+- `AsyncRedisBackend.aget_count()` works. It raised `NotImplementedError` with
+  the advice to use `aget_count`.
+
 ## [4.15.1] - 2026-12-22
 
 ### Security

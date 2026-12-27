@@ -55,7 +55,30 @@ RATELIMIT_EXCEPTION_HANDLER = "myapp.handlers.ratelimit_exception_handler"
 
 A separate `RATELIMIT_RESPONSE_HANDLER` (also a dotted path, or a template name)
 customizes the response returned when a request is actually rate limited, as
-opposed to when the backend errors.
+opposed to when the backend errors. The decorators and the middleware use it. In
+the middleware no view has run yet, and `request.user` is only set if
+`AuthenticationMiddleware` comes first.
+
+### RFC 9457 problem details
+
+For an API that answers errors with `application/problem+json`:
+
+```python
+RATELIMIT_RESPONSE_HANDLER = "django_smart_ratelimit.responses.problem_details"
+```
+
+```json
+{
+  "type": "about:blank",
+  "title": "Too Many Requests",
+  "status": 429,
+  "detail": "Request limit exceeded. Please try again later."
+}
+```
+
+For one view, pass `response_callback=problem_details` (import it from
+`django_smart_ratelimit`). DRF throttles raise DRF's own `Throttled` exception,
+so their body comes from your DRF exception handler.
 
 ## Circuit Breaker Protection
 

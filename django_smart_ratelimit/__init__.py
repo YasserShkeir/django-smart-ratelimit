@@ -5,7 +5,7 @@ with support for multiple backends, algorithms (including token bucket),
 and comprehensive rate limiting strategies.
 """
 
-__version__ = "4.15.1"
+__version__ = "4.16.0"
 __author__ = "Yasser Shkeir"
 
 # Optional backend imports (may not be available)
@@ -186,7 +186,8 @@ from .pipeline import (
     handle_shadow_decision,
     resolve_effective_rate,
 )
-from .quota import consume_quota, get_quota_usage, quota, reset_quota
+from .quota import consume_quota, get_quota_usage, quota, refund_quota, reset_quota
+from .responses import problem_details
 from .rules import RuleEngine, get_rule_engine, rule_engine
 from .statsd import StatsDClient, StatsDMetrics, get_statsd_metrics
 from .tenants import (
@@ -276,7 +277,9 @@ __all__ = [
     "quota",
     "consume_quota",
     "get_quota_usage",
+    "refund_quota",
     "reset_quota",
+    "problem_details",
     "RateLimitMiddleware",
     # Logging
     "RATELIMIT_LOG_FORMAT",

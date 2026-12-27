@@ -16,7 +16,7 @@ from django.utils.decorators import sync_and_async_middleware
 from .backends import get_backend
 from .backends.base import abackend_hit, backend_hit
 from .backends.utils import parse_rate
-from .decorator import get_exception_handler
+from .decorator import _global_limit_response, get_exception_handler
 from .exceptions import BackendError, RateLimitException
 from .key_functions import (
     _await_key,
@@ -293,7 +293,9 @@ class RateLimitMiddleware:
                 )
             else:
                 message = get_rate_limit_error_message(include_details=True)
-                response = HttpResponseTooManyRequests(message)
+                response = _global_limit_response(
+                    request
+                ) or HttpResponseTooManyRequests(message)
                 add_rate_limit_headers(response, 0, 0, int(time.time()))
                 return response
 
@@ -349,8 +351,12 @@ class RateLimitMiddleware:
             )
             if not decision.allow and block:
                 message = get_rate_limit_error_message(include_details=True)
-                response = HttpResponseTooManyRequests(message)
-                add_rate_limit_headers(response, limit, 0, int(time.time() + period))
+                response = _global_limit_response(
+                    request
+                ) or HttpResponseTooManyRequests(message)
+                add_rate_limit_headers(
+                    response, limit, 0, int(time.time() + period), period
+                )
                 return response
 
         # Process the request
@@ -368,6 +374,7 @@ class RateLimitMiddleware:
                 limit,
                 max(0, limit - current_count),
                 int(time.time() + period),
+                period,
             )
         else:
             # Headers already exist (likely from decorator), check if middleware
@@ -383,7 +390,11 @@ class RateLimitMiddleware:
             # If middleware is more restrictive, update headers
             if limit < existing_limit or middleware_remaining < existing_remaining:
                 add_rate_limit_headers(
-                    response, limit, middleware_remaining, int(time.time() + period)
+                    response,
+                    limit,
+                    middleware_remaining,
+                    int(time.time() + period),
+                    period,
                 )
 
         return response
@@ -431,7 +442,9 @@ class RateLimitMiddleware:
                 )
             else:
                 message = get_rate_limit_error_message(include_details=True)
-                response = HttpResponseTooManyRequests(message)
+                response = _global_limit_response(
+                    request
+                ) or HttpResponseTooManyRequests(message)
                 add_rate_limit_headers(response, 0, 0, int(time.time()))
                 return response
 
@@ -510,8 +523,12 @@ class RateLimitMiddleware:
             )
             if not decision.allow and block:
                 message = get_rate_limit_error_message(include_details=True)
-                response = HttpResponseTooManyRequests(message)
-                add_rate_limit_headers(response, limit, 0, int(time.time() + period))
+                response = _global_limit_response(
+                    request
+                ) or HttpResponseTooManyRequests(message)
+                add_rate_limit_headers(
+                    response, limit, 0, int(time.time() + period), period
+                )
                 return response
 
         # Process the request
@@ -531,6 +548,7 @@ class RateLimitMiddleware:
                 limit,
                 max(0, limit - current_count),
                 int(time.time() + period),
+                period,
             )
         else:
             # Headers already exist (likely from a decorator); apply the same
@@ -545,7 +563,11 @@ class RateLimitMiddleware:
             )
             if limit < existing_limit or middleware_remaining < existing_remaining:
                 add_rate_limit_headers(
-                    response, limit, middleware_remaining, int(time.time() + period)
+                    response,
+                    limit,
+                    middleware_remaining,
+                    int(time.time() + period),
+                    period,
                 )
 
         return response
