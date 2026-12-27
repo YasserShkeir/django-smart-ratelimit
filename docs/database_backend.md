@@ -65,19 +65,22 @@ other code changes are required.
 
 ## Choosing an Algorithm
 
-The backend supports four algorithms:
+The backend supports these algorithms:
 
 - `fixed_window` — counts requests in a clock-aligned window
   (`RateLimitCounter`).
 - `sliding_window` — counts requests in a rolling window by storing a row per
   request (`RateLimitEntry`).
+- `sliding_window_counter` — a close estimate of the rolling window from two
+  `RateLimitCounter` rows, however high the limit.
 - `token_bucket` — token-bucket limiting (`RateLimitTokenBucket`), via
-  `token_bucket_check()`.
+  `token_bucket_check()`. `gcra` runs on it too.
 - `leaky_bucket` — leaky-bucket limiting (`RateLimitLeakyBucket`), via
   `leaky_bucket_check()`.
 
 The algorithm used for `incr()` / `check_rate_limit()` (what the decorator and
-middleware call) is `fixed_window` or `sliding_window`. The database backend
+middleware call) is `fixed_window`, `sliding_window` or
+`sliding_window_counter`. The database backend
 uses `fixed_window` unless you set `algorithm` in its backend config; it does
 not read `RATELIMIT_ALGORITHM`. Pass the algorithm to the backend through
 `RATELIMIT_BACKEND_CONFIG`:
@@ -86,7 +89,7 @@ not read `RATELIMIT_ALGORITHM`. Pass the algorithm to the backend through
 # settings.py
 RATELIMIT_BACKEND = "database"
 RATELIMIT_BACKEND_CONFIG = {
-    "algorithm": "sliding_window",  # or "fixed_window"
+    "algorithm": "sliding_window",  # or "fixed_window", "sliding_window_counter"
 }
 ```
 

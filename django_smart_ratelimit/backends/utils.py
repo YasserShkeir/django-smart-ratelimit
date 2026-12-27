@@ -8,6 +8,7 @@ including connection handling, data serialization, key management, and monitorin
 import hashlib
 import json
 import logging
+import math
 import time
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
@@ -355,6 +356,8 @@ def validate_rate_config(
         "sliding_window",
         "token_bucket",
         "leaky_bucket",
+        "gcra",
+        "sliding_window_counter",
     ]
     if algorithm and algorithm not in valid_algorithms:
         raise ImproperlyConfigured(
@@ -376,6 +379,11 @@ def validate_rate_config(
                 or algorithm_config["refill_rate"] < 0
             ):
                 raise ImproperlyConfigured("refill_rate must be a non-negative number")
+
+    if algorithm == "gcra" and algorithm_config:
+        burst = algorithm_config.get("burst")
+        if burst is not None and (not isinstance(burst, int) or burst < 0):
+            raise ImproperlyConfigured("burst must be a non-negative integer")
 
     # Validate leaky bucket configuration. A negative leak_rate silently turns
     # the limiter into a fill-over-time limiter that denies legitimate traffic,
@@ -1002,6 +1010,68 @@ def calculate_token_bucket_state(
         "tokens_remaining": tokens_remaining,
         "time_to_refill": time_to_refill,
     }
+
+
+def window_counter_state(
+    index: int, count: int, previous: int, period: int, now: float
+) -> Tuple[int, int, int, float]:
+    """
+    Roll a sliding window counter forward to ``now``.
+
+    The counter keeps the requests of the current clock-aligned window and of
+    the one before it. The estimate weighs the previous window by how much of it
+    a window ending now still covers.
+
+    Args:
+        index: Number of the window ``count`` belongs to
+        count: Requests in that window
+        previous: Requests in the window before it
+        period: Window length in seconds
+        now: Current timestamp
+
+    Returns:
+        ``(index, count, previous, estimate)`` as of ``now``
+    """
+    current = int(now // period)
+    if current > index:
+        previous = count if current == index + 1 else 0
+        index, count = current, 0
+    # A clock that stepped back stays in the newer window, at its start.
+    elapsed = max(0.0, now / period - index)
+    return index, count, previous, previous * (1 - elapsed) + count
+
+
+def window_counter_count(estimate: float) -> int:
+    """
+    The whole number of requests an estimate stands for, rounded up.
+
+    A request fits when this is at most the limit. The small allowance keeps
+    float noise (8.00000001) from counting as one more request.
+    """
+    return math.ceil(estimate - 1e-6)
+
+
+def window_counter_reset(
+    index: int, count: int, previous: int, period: int, now: float
+) -> Optional[int]:
+    """
+    When a sliding window counter's estimate will have dropped by one request.
+
+    A client that was rejected is let in then. ``None`` when nothing is counted.
+    """
+    index, count, previous, estimate = window_counter_state(
+        index, count, previous, period, now
+    )
+    if estimate <= 0:
+        return None
+    window_end = (index + 1) * period
+    if previous > 0 and now + period / previous <= window_end:
+        return math.ceil(now + period / previous)
+    if count <= 0:
+        return math.ceil(window_end)
+    # In the next window this count is the one that fades.
+    faded = max(0.0, 1 - (estimate - 1) / count)
+    return math.ceil(window_end + min(1.0, faded) * period)
 
 
 def format_token_bucket_metadata(

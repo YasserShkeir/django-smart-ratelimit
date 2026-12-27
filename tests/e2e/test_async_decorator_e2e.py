@@ -67,7 +67,7 @@ async def aexhaust(view, n, ip="198.51.100.7", **kwargs):
 # ``token_bucket_check`` (memory, redis and mongodb do). The async
 # ``@rate_limit`` path runs that sync check off the event loop via
 # ``sync_to_async`` so async views get real bucket semantics rather than window
-# counting. async_redis has no native bucket support, so it is excluded here.
+# counting.
 _NATIVE_BUCKET_BACKENDS = [
     pytest.param("memory", MEMORY, {}, id="memory"),
     pytest.param(

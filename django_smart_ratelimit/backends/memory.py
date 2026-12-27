@@ -49,6 +49,9 @@ from .utils import (
     log_backend_operation,
     normalize_key,
     validate_backend_config,
+    window_counter_count,
+    window_counter_reset,
+    window_counter_state,
 )
 
 
@@ -280,6 +283,103 @@ class MemoryBackend(BaseBackend):
         allowed, count = self._record("hit", key, period, limit, cost)
         return HitResult(allowed, count, max(0, limit - count))
 
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Remove the ``cost`` latest entries up to ``charged_at``."""
+        normalized_key = normalize_key(key, self._key_prefix)
+        now = get_current_timestamp()
+        charged_at = now if charged_at is None else charged_at
+        with self._lock:
+            entry = self._data.get(normalized_key)
+            if entry is None:
+                return False
+            expiry_time, requests = entry
+            if self._algorithm == "sliding_window_counter":
+                return self._refund_window_counter(
+                    normalized_key, period, cost, charged_at, now
+                )
+            if self._algorithm == "sliding_window":
+                requests = filter_sliding_window_requests(requests, period, now)
+                if charged_at <= now - period:
+                    return False
+            elif is_expired(expiry_time) or charged_at < expiry_time - period:
+                return False
+            end = len(requests)
+            while end and requests[end - 1][0] > charged_at:
+                end -= 1
+            start = max(0, end - cost)
+            if start == end:
+                return False
+            requests = requests[:start] + requests[end:]
+            if self._algorithm == "sliding_window" and requests:
+                # get_reset_time() reads the period off the last entry.
+                expiry_time = calculate_expiry(period, requests[-1][0])
+            self._data[normalized_key] = (expiry_time, requests)
+            self._update_partition(normalized_key, expiry_time)
+            return True
+
+    # sliding_window_counter keeps one entry in _data, so that cleanup and
+    # eviction treat it like any other: [(index, period), (count, previous)].
+
+    def _window_counter(
+        self, normalized_key: str, period: int, now: float
+    ) -> Tuple[int, int, int, float]:
+        """The key's rolled-forward counter (lock held)."""
+        entry = self._data.get(normalized_key)
+        stored: Any = entry[1] if entry else None
+        if not stored or stored[0][1] != period:
+            return window_counter_state(int(now // period), 0, 0, period, now)
+        (index, _), (count, previous) = stored
+        return window_counter_state(index, count, previous, period, now)
+
+    def _store_window_counter(
+        self, normalized_key: str, period: int, index: int, count: int, previous: int
+    ) -> None:
+        # Counts until the end of the next window, as the previous one.
+        expiry_time = float((index + 2) * period)
+        stored: Any = [(index, period), (count, previous)]
+        self._data[normalized_key] = (expiry_time, stored)
+        self._data.move_to_end(normalized_key)
+        self._update_partition(normalized_key, expiry_time)
+
+    def _record_window_counter(
+        self,
+        normalized_key: str,
+        period: int,
+        limit: Optional[int],
+        cost: int,
+        now: float,
+    ) -> Tuple[bool, int]:
+        index, count, previous, estimate = self._window_counter(
+            normalized_key, period, now
+        )
+        total = window_counter_count(estimate + cost)
+        recorded = limit is None or total <= limit
+        if recorded:
+            count += cost
+        self._store_window_counter(normalized_key, period, index, count, previous)
+        self._cleanup_if_needed()
+        return recorded, total
+
+    def _refund_window_counter(
+        self, normalized_key: str, period: int, cost: int, charged_at: float, now: float
+    ) -> bool:
+        index, count, previous, _ = self._window_counter(normalized_key, period, now)
+        window = int(charged_at // period)
+        if window == index and count:
+            count = max(0, count - cost)
+        elif window == index - 1 and previous:
+            previous = max(0, previous - cost)
+        else:
+            return False
+        self._store_window_counter(normalized_key, period, index, count, previous)
+        return True
+
     def _record(
         self, op: str, key: str, period: int, limit: Optional[int], cost: int
     ) -> Tuple[bool, int]:
@@ -295,6 +395,12 @@ class MemoryBackend(BaseBackend):
                 normalized_key = normalize_key(key, self._key_prefix)
                 now = get_current_timestamp()
                 unique_id = f"{now}:{threading.current_thread().ident}"
+
+                if self._algorithm == "sliding_window_counter":
+                    with self._lock:
+                        return self._record_window_counter(
+                            normalized_key, period, limit, cost, now
+                        )
 
                 with self._lock:
                     # Get or create entry
@@ -409,6 +515,10 @@ class MemoryBackend(BaseBackend):
                 with self._lock:
                     if normalized_key not in self._data:
                         result = 0
+                    elif self._algorithm == "sliding_window_counter":
+                        result = window_counter_count(
+                            self._window_counter(normalized_key, period, now)[3]
+                        )
                     else:
                         expiry_time, requests = self._data[normalized_key]
 
@@ -460,6 +570,13 @@ class MemoryBackend(BaseBackend):
                 return None
 
             expiry_time, requests = self._data[normalized_key]
+
+            if self._algorithm == "sliding_window_counter":
+                stored: Any = requests
+                (index, period), (count, previous) = stored
+                return window_counter_reset(
+                    index, count, previous, period, get_current_timestamp()
+                )
 
             if self._algorithm == "sliding_window":
                 if not requests:

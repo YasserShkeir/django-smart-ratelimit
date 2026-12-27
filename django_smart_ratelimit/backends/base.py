@@ -33,6 +33,8 @@ class HitResult:
 
 # Backend classes already told that they lack hit() (logged once per class).
 _LEGACY_HIT_NOTIFIED: Set[type] = set()
+# Backend classes already told that they lack refund().
+_NO_REFUND_NOTIFIED: Set[type] = set()
 _package_logger = logging.getLogger("django_smart_ratelimit")
 
 
@@ -328,6 +330,46 @@ class BaseBackend(ErrorHandlingMixin, ABC):
             # A backend with only a native aincr(): keep using it.
             return await _alegacy_hit(self, key, period, limit, cost)
         return await sync_to_async(self.hit)(key, period, limit, cost)
+
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units that :meth:`hit` recorded in a window.
+
+        Args:
+            key: The key given to :meth:`hit`.
+            period: The period given to :meth:`hit`.
+            cost: Units to give back.
+            charged_at: When they were recorded (default: now). A charge whose
+                window has ended needs no refund and gets none.
+
+        Returns:
+            Whether anything was given back. This default, for backends that do
+            not implement it, gives nothing back and logs so once per class.
+        """
+        cls = type(self)
+        if cls not in _NO_REFUND_NOTIFIED:
+            _NO_REFUND_NOTIFIED.add(cls)
+            _package_logger.warning(
+                "%s.%s does not implement refund(): requests stay charged.",
+                cls.__module__,
+                cls.__qualname__,
+            )
+        return False
+
+    async def arefund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Async :meth:`refund`."""
+        return await sync_to_async(self.refund)(key, period, cost, charged_at)
 
     def _incr_overridden(self, native: type) -> bool:
         """Whether a subclass of built-in ``native`` overrides incr() only.

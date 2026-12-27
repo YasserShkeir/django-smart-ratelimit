@@ -225,6 +225,9 @@ def add_rate_limit_headers(
             # Whole seconds on both sides, as in Retry-After above.
             now = int(time.time())
             window = int(_coerce_finite_float(reset_time, now)) - now
+            if period is not None and window == period + 1:
+                # Only the rounding: the clock ticked between the two readings.
+                window = int(period)
         else:
             window = int(_coerce_finite_float(period, 0.0))
         _add_standard_headers(response, limit, remaining, window, period)

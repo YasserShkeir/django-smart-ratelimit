@@ -5,6 +5,7 @@ This backend uses Redis with Lua scripts to implement atomic sliding window
 rate limiting with high performance and accuracy.
 """
 
+import hashlib
 import logging
 import threading
 import time
@@ -29,6 +30,9 @@ from .utils import (
     normalize_key,
     serialize_data,
     validate_backend_config,
+    window_counter_count,
+    window_counter_reset,
+    window_counter_state,
     with_retry,
 )
 
@@ -67,6 +71,51 @@ def _connection_in_use(url: Optional[str], config: Dict[str, Any]) -> Dict[str, 
         }
     except ValueError:
         return {}
+
+
+def _window_counter_count(state: Any, period: int) -> int:
+    """The rounded-up estimate of a stored sliding window counter."""
+    if not state[0]:
+        return 0
+    index, count, previous = (int(value) for value in state)
+    now = get_current_timestamp()
+    estimate = window_counter_state(index, count, previous, period, now)[3]
+    return window_counter_count(estimate)
+
+
+def _window_counter_reset(state: Any) -> Optional[int]:
+    """When a stored sliding window counter lets one more request in."""
+    if not state[0]:
+        return None
+    index, count, previous, period = (int(value) for value in state)
+    now = get_current_timestamp()
+    return window_counter_reset(index, count, previous, period, now)
+
+
+def _token_bucket_result(
+    result: Any, tokens_requested: int
+) -> Tuple[bool, Dict[str, Any]]:
+    """What TOKEN_BUCKET_SCRIPT returned, as ``(is_allowed, metadata)``."""
+    # Fractional values come back scaled by 1000: Redis truncates Lua numbers
+    # to integers, which turned a refill rate below 1/s into 0.
+    return bool(result[0]), format_token_bucket_metadata(
+        tokens_remaining=int(result[1]) / 1000,
+        tokens_requested=tokens_requested,
+        bucket_size=int(result[2]),
+        refill_rate=int(result[3]) / 1000,
+        time_to_refill=int(result[4]) / 1000,
+    )
+
+
+def _token_bucket_state(result: Any) -> Dict[str, Any]:
+    """What TOKEN_BUCKET_INFO_SCRIPT returned (scaled likewise), as metadata."""
+    return format_token_bucket_metadata(
+        tokens_remaining=int(result[0]) / 1000,
+        bucket_size=int(result[1]),
+        refill_rate=int(result[2]) / 1000,
+        time_to_refill=int(result[3]) / 1000,
+        last_refill=int(result[4]) / 1000,
+    )
 
 
 def _server_label(url: Optional[str], config: Dict[str, Any]) -> str:
@@ -154,6 +203,118 @@ class RedisBackend(BaseBackend):
         end
 
         return new_count
+    """
+
+    # Sliding window counter: one hash with the counts of the current
+    # clock-aligned window (c) and the one before it (p). See
+    # utils.window_counter_state(), which does the same in Python. ``cost`` is
+    # only added when it fits. Returns the rounded-up estimate with ``cost``.
+    WINDOW_COUNTER_SCRIPT = """
+        local key = KEYS[1]
+        local window = tonumber(ARGV[1])
+        local limit = tonumber(ARGV[2])
+        local now = tonumber(ARGV[3])
+        local cost = tonumber(ARGV[4]) or 1
+
+        local data = redis.call('HMGET', key, 'i', 'c', 'p', 'w')
+        local current = math.floor(now / window)
+        local index = tonumber(data[1]) or current
+        local count = tonumber(data[2]) or 0
+        local previous = tonumber(data[3]) or 0
+        if data[4] and tonumber(data[4]) ~= window then
+            index, count, previous = current, 0, 0
+        end
+        if current > index then
+            if current == index + 1 then previous = count else previous = 0 end
+            index, count = current, 0
+        end
+        local elapsed = math.max(0, now / window - index)
+        local estimate = previous * (1 - elapsed) + count
+
+        -- As utils.window_counter_count().
+        local total = math.ceil(estimate + cost - 0.000001)
+        if total <= limit then
+            redis.call('HMSET', key, 'i', index, 'c', count + cost,
+                       'p', previous, 'w', window)
+            redis.call('EXPIRE', key, window * 2)
+        end
+        return total
+    """
+
+    # Refund ``cost`` from the window counter that was charged at ARGV[3].
+    WINDOW_COUNTER_REFUND_SCRIPT = """
+        local key = KEYS[1]
+        local window = tonumber(ARGV[1])
+        local cost = tonumber(ARGV[2])
+        local charged = math.floor(tonumber(ARGV[3]) / window)
+
+        local data = redis.call('HMGET', key, 'i', 'c', 'p', 'w')
+        if not data[1] or tonumber(data[4]) ~= window then return 0 end
+        local index = tonumber(data[1])
+        local field
+        if charged == index then
+            field = 'c'
+        elseif charged == index - 1 then
+            field = 'p'
+        else
+            return 0
+        end
+        local count = tonumber(redis.call('HGET', key, field))
+        local back = math.min(cost, count)
+        if back > 0 then redis.call('HINCRBY', key, field, -back) end
+        return back
+    """
+
+    # Refund ``cost`` entries of a sliding window: the latest ones recorded no
+    # later than the charge.
+    SLIDING_WINDOW_REFUND_SCRIPT = """
+        local members = redis.call('ZREVRANGEBYSCORE', KEYS[1], ARGV[3],
+                                   '(' .. ARGV[1], 'LIMIT', 0, ARGV[2])
+        for _, member in ipairs(members) do
+            redis.call('ZREM', KEYS[1], member)
+        end
+        return #members
+    """
+
+    # Refund ``cost`` from a fixed window's counter, unless the window (which
+    # the TTL dates) began after the charge. The TTL counts whole seconds.
+    FIXED_WINDOW_REFUND_SCRIPT = """
+        local count = tonumber(redis.call('GET', KEYS[1]) or 0)
+        local began = tonumber(ARGV[4]) + redis.call('TTL', KEYS[1]) - ARGV[1]
+        if count <= 0 or tonumber(ARGV[3]) < began - 1 then return 0 end
+        local back = math.min(tonumber(ARGV[2]), count)
+        redis.call('DECRBY', KEYS[1], back)
+        return back
+    """
+
+    # GCRA: one timestamp per key, the theoretical arrival time (see
+    # algorithms/gcra.py). A rejected request writes nothing. Returns
+    # {allowed, tokens left, seconds to wait or until full}, scaled by 1000.
+    GCRA_SCRIPT = """
+        local key = KEYS[1]
+        local burst = tonumber(ARGV[1])
+        local interval = 1 / tonumber(ARGV[2])
+        local cost = tonumber(ARGV[3])
+        local now = tonumber(ARGV[4])
+
+        local tat = math.max(tonumber(redis.call('GET', key) or now), now)
+        local new_tat = tat + cost * interval
+        local wait = new_tat - burst * interval - now
+
+        -- Timestamps are stored to the microsecond.
+        if wait > 0.000001 then
+            local left = burst - (tat - now) / interval
+            return {0, math.floor(left * 1000 + 0.5), math.ceil(wait * 1000)}
+        end
+        if new_tat > now then
+            redis.call('SET', key, string.format('%.6f', new_tat),
+                       'EX', math.ceil(new_tat - now) + 1)
+        else
+            redis.call('DEL', key)
+        end
+        local ahead = math.max(0, new_tat - now)
+        return {1, math.floor((burst - ahead / interval) * 1000 + 0.5),
+                math.ceil(ahead * 1000)}
     """
 
     # Lua script for token bucket algorithm
@@ -655,6 +816,10 @@ class RedisBackend(BaseBackend):
 
         def _do_eval():
             sha = getattr(self, sha_attr)
+            if not sha:
+                # A script outside _load_scripts(): loaded on first use.
+                sha = self._load_script(script_content)
+                setattr(self, sha_attr, sha)
             return self.redis.evalsha(sha, numkeys, *args)
 
         try:
@@ -730,6 +895,84 @@ class RedisBackend(BaseBackend):
             self._handle_backend_error(op, key, e)
             return 0
 
+    # Loaded on first use, by _eval_lua.
+    window_counter_sha = ""
+    refund_sha = ""
+    gcra_sha = ""
+
+    def _refund_call(
+        self, key: str, period: int, cost: int, charged_at: Optional[float]
+    ) -> Tuple[str, tuple]:
+        """The refund script for this backend's window algorithm, and its args."""
+        now = get_current_timestamp()
+        charged_at = now if charged_at is None else charged_at
+        normalized_key = normalize_key(key, self.key_prefix)
+        if self.algorithm == "sliding_window":
+            args = (normalized_key, now - period, cost, charged_at)
+            return RedisBackend.SLIDING_WINDOW_REFUND_SCRIPT, args
+        if self.algorithm == "sliding_window_counter":
+            args = (f"{normalized_key}:window_counter", period, cost, charged_at)
+            return RedisBackend.WINDOW_COUNTER_REFUND_SCRIPT, args
+        fixed_key = normalized_key + get_time_bucket_key_suffix(period)
+        return (
+            RedisBackend.FIXED_WINDOW_REFUND_SCRIPT,
+            (fixed_key, period, cost, charged_at, now),
+        )
+
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units (see BaseBackend.refund)."""
+        try:
+            script, args = self._refund_call(key, period, cost, charged_at)
+            return int(self._eval_lua("refund_sha", script, 1, *args)) > 0
+        except Exception as e:
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("refund", key, e)
+            return False
+
+    def gcra_check(
+        self, key: str, burst: int, rate: float, cost: int
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """
+        Atomic GCRA check.
+
+        Args:
+            key: Rate limit key
+            burst: Requests that may arrive at once
+            rate: Requests earned back per second (above 0)
+            cost: Units this request uses; negative gives units back
+
+        Returns:
+            Tuple of (is_allowed, metadata), the metadata as for a token bucket
+        """
+        try:
+            allowed, left, wait = self._eval_lua(
+                "gcra_sha",
+                self.GCRA_SCRIPT,
+                1,
+                normalize_key(f"{key}:gcra", self.key_prefix),
+                burst,
+                rate,
+                cost,
+                get_current_timestamp(),
+            )
+        except Exception as e:
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("gcra_check", key, e)
+            allowed, left, wait = 1, burst * 1000, 0
+        return bool(allowed), format_token_bucket_metadata(
+            tokens_remaining=left / 1000,
+            bucket_size=burst,
+            refill_rate=rate,
+            time_to_refill=wait / 1000,
+            tokens_requested=cost,
+        )
+
     def _incr_unsafe(
         self,
         key: str,
@@ -758,6 +1001,17 @@ class RedisBackend(BaseBackend):
                 now,
                 cost,
                 uuid.uuid4().hex,
+            )
+        elif self.algorithm == "sliding_window_counter":
+            count = self._eval_lua(
+                "window_counter_sha",
+                self.WINDOW_COUNTER_SCRIPT,
+                1,
+                f"{normalized_key}:window_counter",
+                period,
+                limit or _NO_LIMIT,
+                now,
+                cost,
             )
         else:
             # Use fixed window algorithm (default for unknown algorithms)
@@ -836,6 +1090,11 @@ class RedisBackend(BaseBackend):
                 now = get_current_timestamp()
                 window_start = now - period
                 return self.redis.zcount(normalized_key, window_start, "+inf")
+            elif self.algorithm == "sliding_window_counter":
+                state = self.redis.hmget(
+                    f"{normalized_key}:window_counter", "i", "c", "p"
+                )
+                return _window_counter_count(state, period)
             else:
                 # For fixed window, read the SAME key incr writes to. In
                 # clock-aligned mode (default) incr appends a time-bucket suffix,
@@ -870,6 +1129,12 @@ class RedisBackend(BaseBackend):
         normalized_key = normalize_key(key, self.key_prefix)
 
         try:
+            if self.algorithm == "sliding_window_counter":
+                return _window_counter_reset(
+                    self.redis.hmget(
+                        f"{normalized_key}:window_counter", "i", "c", "p", "w"
+                    )
+                )
             ttl = self.redis.ttl(normalized_key)
             if ttl > 0:
                 return int(calculate_expiry(get_current_timestamp(), ttl))
@@ -923,22 +1188,7 @@ class RedisBackend(BaseBackend):
                 current_time,
             )
 
-            # Fractional values come back scaled by 1000: Redis truncates Lua
-            # numbers to integers, which turned a refill rate below 1/s into 0.
-            is_allowed = bool(result[0])
-            tokens_remaining = int(result[1]) / 1000
-            bucket_size_returned = int(result[2])
-            refill_rate_returned = int(result[3]) / 1000
-            time_to_refill = int(result[4]) / 1000
-
-            # Format metadata using utility
-            metadata = format_token_bucket_metadata(
-                tokens_remaining=tokens_remaining,
-                tokens_requested=tokens_requested,
-                bucket_size=bucket_size_returned,
-                refill_rate=refill_rate_returned,
-                time_to_refill=time_to_refill,
-            )
+            is_allowed, metadata = _token_bucket_result(result, tokens_requested)
 
             # Log operation
             log_backend_operation(
@@ -997,21 +1247,7 @@ class RedisBackend(BaseBackend):
                 current_time,
             )
 
-            # Scaled by 1000 in the script (see token_bucket_check).
-            tokens_remaining = int(result[0]) / 1000
-            bucket_size_returned = int(result[1])
-            refill_rate_returned = int(result[2]) / 1000
-            time_to_refill = int(result[3]) / 1000
-            last_refill = int(result[4]) / 1000
-
-            # Format metadata using utility
-            return format_token_bucket_metadata(
-                tokens_remaining=tokens_remaining,
-                bucket_size=bucket_size_returned,
-                refill_rate=refill_rate_returned,
-                time_to_refill=time_to_refill,
-                last_refill=last_refill,
-            )
+            return _token_bucket_state(result)
 
         except Exception as e:
             log_backend_operation(
@@ -1203,6 +1439,8 @@ class RedisBackend(BaseBackend):
         Returns:
             List of (allowed, metadata) tuples
         """
+        if self.algorithm == "sliding_window_counter":
+            return super().check_batch(checks)
         if not self.redis and not self._ensure_client():
             return super().check_batch(checks)
 
@@ -1411,6 +1649,8 @@ class AsyncRedisBackend(BaseBackend):
         # Remove keys that might have leaked into config but aren't valid for Redis client
         self.config.pop("algorithm", None)
         self.config.pop("key_prefix", None)
+        # Passed to from_url() on its own; twice was a TypeError on every call.
+        self.config.pop("url", None)
 
         self.url = kwargs.get("url") or redis_config.get("url")
         # self.client is now managed via thread_local property
@@ -1546,6 +1786,10 @@ class AsyncRedisBackend(BaseBackend):
                 sha_attr = "sliding_window_sha"
                 script = RedisBackend.SLIDING_WINDOW_SCRIPT
                 eval_key = normalized_key
+            elif self.algorithm == "sliding_window_counter":
+                sha_attr = "window_counter_sha"
+                script = RedisBackend.WINDOW_COUNTER_SCRIPT
+                eval_key = f"{normalized_key}:window_counter"
             else:
                 sha_attr = "fixed_window_sha"
                 script = RedisBackend.FIXED_WINDOW_SCRIPT
@@ -1556,6 +1800,9 @@ class AsyncRedisBackend(BaseBackend):
                 eval_key = normalized_key + get_time_bucket_key_suffix(period)
 
             sha = getattr(self, sha_attr)
+            if not sha:
+                sha = await self._load_script(client, script)
+                setattr(self, sha_attr, sha)
             args = (eval_key, period, limit, now, cost, uuid.uuid4().hex)
             try:
                 res = await client.evalsha(sha, 1, *args)
@@ -1677,6 +1924,129 @@ class AsyncRedisBackend(BaseBackend):
             "last_leak": last_leak,
         }
 
+    window_counter_sha = ""
+
+    async def _aeval(self, script: str, *args: Any) -> Any:
+        """Run a single-key script by its SHA, which Redis caches."""
+        client = await self._get_client()
+        script = format_lua_script(script)
+        digest = hashlib.sha1(script.encode(), usedforsecurity=False).hexdigest()
+        try:
+            return await client.evalsha(digest, 1, *args)
+        except redis.exceptions.NoScriptError:
+            return await client.eval(script, 1, *args)
+
+    async def atoken_bucket_check(
+        self,
+        key: str,
+        bucket_size: int,
+        refill_rate: float,
+        initial_tokens: int,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Async token bucket check, on the bucket RedisBackend uses."""
+        try:
+            result = await self._aeval(
+                RedisBackend.TOKEN_BUCKET_SCRIPT,
+                normalize_key(f"{key}:token_bucket", self.key_prefix),
+                bucket_size,
+                refill_rate,
+                initial_tokens,
+                tokens_requested,
+                get_current_timestamp(),
+            )
+        except Exception as e:
+            self.client = None
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("atoken_bucket_check", key, e)
+            return True, format_token_bucket_metadata(
+                bucket_size, bucket_size, refill_rate, 0.0, tokens_requested
+            )
+        return _token_bucket_result(result, tokens_requested)
+
+    async def atoken_bucket_info(
+        self, key: str, bucket_size: int, refill_rate: float
+    ) -> Dict[str, Any]:
+        """The token bucket's state, without consuming tokens."""
+        try:
+            return _token_bucket_state(
+                await self._aeval(
+                    RedisBackend.TOKEN_BUCKET_INFO_SCRIPT,
+                    normalize_key(f"{key}:token_bucket", self.key_prefix),
+                    bucket_size,
+                    refill_rate,
+                    get_current_timestamp(),
+                )
+            )
+        except Exception as e:
+            # As RedisBackend: report a full bucket rather than fail a read.
+            self.client = None
+            log_backend_operation(
+                "async_token_bucket_info_error",
+                f"Token bucket info failed for key {key}: {e}",
+                level="error",
+            )
+            return format_token_bucket_metadata(
+                bucket_size, bucket_size, refill_rate, 0.0
+            )
+
+    # The algorithms, and through them the decorator and the throttles, call
+    # the sync names, from a worker thread on async views.
+
+    def token_bucket_check(
+        self,
+        key: str,
+        bucket_size: int,
+        refill_rate: float,
+        initial_tokens: int,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Sync wrapper for atoken_bucket_check."""
+        from asgiref.sync import async_to_sync
+
+        return async_to_sync(self.atoken_bucket_check)(
+            key, bucket_size, refill_rate, initial_tokens, tokens_requested
+        )
+
+    def token_bucket_info(
+        self, key: str, bucket_size: int, refill_rate: float
+    ) -> Dict[str, Any]:
+        """Sync wrapper for atoken_bucket_info."""
+        from asgiref.sync import async_to_sync
+
+        return async_to_sync(self.atoken_bucket_info)(key, bucket_size, refill_rate)
+
+    async def arefund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Give back ``cost`` units (see BaseBackend.refund)."""
+        try:
+            script, args = RedisBackend._refund_call(
+                self, key, period, cost, charged_at  # type: ignore[arg-type]
+            )
+            return int(await self._aeval(script, *args)) > 0
+        except Exception as e:
+            self.client = None
+            # Raises BackendError unless the backend fails open.
+            self._handle_backend_error("arefund", key, e)
+            return False
+
+    def refund(
+        self,
+        key: str,
+        period: int,
+        cost: int = 1,
+        charged_at: Optional[float] = None,
+    ) -> bool:
+        """Sync wrapper for arefund to support sync views."""
+        from asgiref.sync import async_to_sync
+
+        return async_to_sync(self.arefund)(key, period, cost, charged_at)
+
     async def aget_count(self, key: str, period: int = 60) -> int:
         """Async get_count (mirrors the sync backend)."""
         normalized_key = normalize_key(key, self.key_prefix)
@@ -1685,6 +2055,11 @@ class AsyncRedisBackend(BaseBackend):
             if self.algorithm == "sliding_window":
                 window_start = get_current_timestamp() - period
                 return int(await client.zcount(normalized_key, window_start, "+inf"))
+            if self.algorithm == "sliding_window_counter":
+                state = await client.hmget(
+                    f"{normalized_key}:window_counter", "i", "c", "p"
+                )
+                return _window_counter_count(state, period)
             # The key _acount() writes: clock-aligned windows have a suffix.
             count = await client.get(
                 normalized_key + get_time_bucket_key_suffix(period)
@@ -1705,7 +2080,14 @@ class AsyncRedisBackend(BaseBackend):
         """Async get_reset_time (mirrors the sync backend)."""
         try:
             client = await self._get_client()
-            ttl = await client.ttl(normalize_key(key, self.key_prefix))
+            normalized_key = normalize_key(key, self.key_prefix)
+            if self.algorithm == "sliding_window_counter":
+                return _window_counter_reset(
+                    await client.hmget(
+                        f"{normalized_key}:window_counter", "i", "c", "p", "w"
+                    )
+                )
+            ttl = await client.ttl(normalized_key)
         except Exception as e:
             self.client = None
             log_backend_operation(

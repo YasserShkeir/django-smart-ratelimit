@@ -185,6 +185,8 @@ class RateLimitConfigManager:
                 "fixed_window",
                 "token_bucket",
                 "leaky_bucket",
+                "gcra",
+                "sliding_window_counter",
             ]
             if config["algorithm"] not in valid_algorithms:
                 raise ImproperlyConfigured(

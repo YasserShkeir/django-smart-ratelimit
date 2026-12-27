@@ -816,7 +816,7 @@ def test_shadow_decorator_allows_but_records_over_limit(real_backend):
 
 
 def test_algorithm_enum_full_membership():
-    """``Algorithm`` exposes exactly the four supported algorithms, each a
+    """``Algorithm`` exposes exactly the supported algorithms, each a
     StrEnum equal to its lowercase string value.
     """
     assert {a.value for a in Algorithm} == {
@@ -824,6 +824,8 @@ def test_algorithm_enum_full_membership():
         "fixed_window",
         "token_bucket",
         "leaky_bucket",
+        "gcra",
+        "sliding_window_counter",
     }
     # StrEnum: each member compares equal to and formats as its string value.
     assert Algorithm.SLIDING_WINDOW == "sliding_window"

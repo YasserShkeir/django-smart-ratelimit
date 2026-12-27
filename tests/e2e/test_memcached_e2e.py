@@ -256,3 +256,20 @@ def test_periods_longer_than_30_days_still_count():
         key = f"e2e:long:{_uid()}"
         assert [backend.incr(key, period) for _ in range(3)] == [1, 2, 3]
         assert backend.get_count(key, period) == 3
+
+
+def test_refund_gives_a_request_back():
+    with use_backend("memcached"):
+        backend = get_backend()
+        key = f"e2e:{_uid()}"
+        assert not backend.refund(key, 86400)  # nothing was counted
+        assert [backend.hit(key, 86400, 2).allowed for _ in range(3)] == [
+            True,
+            True,
+            False,
+        ]
+        assert backend.refund(key, 86400)
+        assert backend.get_count(key, 86400) == 1
+        assert not backend.refund(key, 86400, 1, time.time() - 2 * 86400)
+        assert backend.refund(key, 86400, 5)
+        assert backend.get_count(key, 86400) == 0

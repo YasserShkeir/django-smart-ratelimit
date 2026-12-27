@@ -46,7 +46,11 @@ except ImportError as exc:  # pragma: no cover - exercised without dmr installed
         'pip install "django-smart-ratelimit[dmr]"'
     ) from exc
 
-from django_smart_ratelimit.algorithms import LeakyBucketAlgorithm, TokenBucketAlgorithm
+from django_smart_ratelimit.algorithms import (
+    GCRAAlgorithm,
+    LeakyBucketAlgorithm,
+    TokenBucketAlgorithm,
+)
 from django_smart_ratelimit.backends import (
     _backend_name,
     _get_cached_backend,
@@ -84,6 +88,15 @@ _BUCKETS: Dict[str, Tuple[Any, str, str, str, str, str]] = {
         "time_to_refill",
         "time_to_refill",
     ),
+    # Redis runs it as one timestamp, the others on their token bucket.
+    "gcra": (
+        GCRAAlgorithm,
+        "token_bucket_check",
+        "tokens_requested",
+        "tokens_remaining",
+        "time_to_refill",
+        "time_to_refill",
+    ),
     "leaky_bucket": (
         LeakyBucketAlgorithm,
         "leaky_bucket_check",
@@ -99,6 +112,7 @@ _BUCKETS: Dict[str, Tuple[Any, str, str, str, str, str]] = {
 _SIZE_KEYS = frozenset(
     {
         "bucket_size",
+        "burst",
         "refill_rate",
         "initial_tokens",
         "bucket_capacity",

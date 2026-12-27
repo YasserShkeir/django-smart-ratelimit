@@ -4,6 +4,14 @@ Upgrade notes between major versions of django-smart-ratelimit, plus minor
 releases that change how requests are counted. To move from
 `django-ratelimit`, see [Migration](migration.md).
 
+## v4.16 → v4.17.0
+
+No code changes are needed, and keys are unchanged. One thing to check:
+`algorithm="token_bucket"` with `backend="async_redis"` used to count in windows;
+it now runs a real bucket, so `bucket_size` and `refill_rate` take effect. Its
+bucket starts full, unless the `redis` backend already keeps one for the same
+key, which it then shares.
+
 ## v4.15 → v4.16.0
 
 No code changes are needed, and nothing is counted differently. One thing to

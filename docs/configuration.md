@@ -9,7 +9,8 @@ This page provides a complete reference of all Django Smart Ratelimit settings.
 RATELIMIT_ENABLE = True
 
 # Default algorithm for rate limiting (default: 'sliding_window')
-# Options: 'sliding_window', 'fixed_window', 'token_bucket', 'leaky_bucket'
+# Options: 'sliding_window', 'sliding_window_counter', 'fixed_window',
+# 'token_bucket', 'gcra', 'leaky_bucket'
 RATELIMIT_ALGORITHM = 'sliding_window'
 
 # RATELIMIT_ALGORITHM also accepts the Algorithm enum (StrEnum), which is

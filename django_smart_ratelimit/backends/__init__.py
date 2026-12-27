@@ -111,12 +111,8 @@ def get_async_backend(backend_name: Optional[str] = None) -> BaseBackend:
     If backend is 'redis', returns AsyncRedisBackend.
     Otherwise returns the standard backend which has async wrapper methods.
     """
-    from django_smart_ratelimit.config import get_settings
-
-    settings = get_settings()
-
-    if backend_name is None:
-        backend_name = settings.backend_class
+    # The multi backend when one is configured, as get_backend() does.
+    backend_name = _backend_name(backend_name)
 
     if backend_name == "redis":
         # Force use of AsyncRedisBackend for redis

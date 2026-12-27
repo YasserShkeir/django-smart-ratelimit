@@ -4,9 +4,11 @@
 
 | Algorithm          | Characteristics                  | Best For                   |
 | ------------------ | -------------------------------- | -------------------------- |
-| **sliding_window** | Smooth request distribution      | Consistent traffic control |
+| **sliding_window** | Exact, stores every request      | Consistent traffic control |
+| **sliding_window_counter** | Close estimate from two counters | High limits, many keys |
 | **fixed_window**   | Simple, predictable behavior     | Basic rate limiting needs  |
 | **token_bucket**   | Allows traffic bursts            | APIs with variable load    |
+| **gcra**           | The token bucket's decisions, stored as one timestamp | Bursts, with less storage |
 | **leaky_bucket**   | Constant drain rate, smooths out | Steady downstream pacing   |
 
 `sliding_window` is the default. It is used when no `algorithm` is passed to the
@@ -37,6 +39,8 @@ RATELIMIT_ALGORITHM = Algorithm.TOKEN_BUCKET
 | `Algorithm.FIXED_WINDOW`   | `"fixed_window"`   |
 | `Algorithm.TOKEN_BUCKET`   | `"token_bucket"`   |
 | `Algorithm.LEAKY_BUCKET`   | `"leaky_bucket"`   |
+| `Algorithm.GCRA`           | `"gcra"`           |
+| `Algorithm.SLIDING_WINDOW_COUNTER` | `"sliding_window_counter"` |
 
 ## Token Bucket Algorithm
 
@@ -81,15 +85,38 @@ wait, so `Retry-After` falls back to the rate's period.
 
 | Backend | Token bucket |
 | --- | --- |
-| memory, Redis, Redis Cluster, database | atomic, in the backend |
+| memory, Redis, Redis Cluster, `async_redis`, database | atomic, in the backend |
 | MongoDB | atomic, one update per request (MongoDB 4.2 or later) |
 | multi | on its first healthy backend that has one |
 | a custom backend with `get()` and `set()` but no `token_bucket_check` | a generic bucket kept with `get()` / `set()`: one process at a time, not atomic across processes |
-| Memcached, `async_redis`, a multi backend none of whose backends has one | none |
+| Memcached, a multi backend none of whose backends has one | none |
 
 Where there is no bucket (and on a MongoDB server older than 4.2, which refuses
 the update), `@rate_limit` logs it and counts the request in windows of `rate`:
 `bucket_size` and `refill_rate` are not used.
+
+## GCRA
+
+The generic cell rate algorithm admits and refuses exactly the requests a token
+bucket would, but keeps a single timestamp per key: when the client will have
+earned back everything it used. On Redis that is one string instead of a hash,
+and a refused request writes nothing.
+
+```python
+@rate_limit(
+    key='user',
+    rate='100/h',
+    algorithm=Algorithm.GCRA,  # or algorithm='gcra'
+    algorithm_config={'burst': 20},  # requests that may arrive at once
+)
+def api(request):
+    return JsonResponse({'data': 'handled'})
+```
+
+Without `burst`, a client may use the whole limit at once, as with the token
+bucket. The response headers are the token bucket's. Only Redis and Redis
+Cluster have the one-value form; the other backends run `gcra` on their token
+bucket, with the same decisions.
 
 ## Sliding Window Algorithm
 
@@ -110,6 +137,31 @@ def consistent_api(request):
 - Evaluates requests over a sliding time window
 - Prevents burst traffic at window boundaries
 - Uses weighted calculation for smooth transitions
+
+## Sliding Window Counter Algorithm
+
+`sliding_window` stores every request it admits, so its cost grows with the
+limit. `sliding_window_counter` keeps two numbers per key: the requests of the
+current clock-aligned window and of the one before it. The previous window
+counts for the part of it that a window ending now still covers. A quarter of
+the way into the minute, that is 75% of the previous minute.
+
+```python
+RATELIMIT_ALGORITHM = Algorithm.SLIDING_WINDOW_COUNTER  # memory and Redis
+
+# Database backend
+RATELIMIT_BACKEND_CONFIG = {"algorithm": "sliding_window_counter"}
+```
+
+**Characteristics:**
+
+- The same small storage and work per request at any limit
+- No double burst at a window boundary, unlike `fixed_window`
+- An estimate: it assumes the previous window's requests were spread evenly, so
+  it can refuse a little early or admit a little late when they were not
+
+Memory, Redis, Redis Cluster, `async_redis` and the database run it. MongoDB
+and Memcached do not.
 
 ## Fixed Window Algorithm
 
@@ -136,9 +188,10 @@ sets it for the memory and Redis backends. The database backend uses
 `fixed_window` unless `RATELIMIT_BACKEND_CONFIG = {"algorithm": ...}` says
 otherwise, MongoDB reads `RATELIMIT_MONGODB["algorithm"]` (default
 `sliding_window`), and Memcached always uses `fixed_window`. Until 5.0,
-`algorithm='fixed_window'` or `'sliding_window'` on a view takes effect only
-when it matches the backend's; otherwise the backend's is used and a warning is
-logged once.
+an `algorithm` that names a window (`'fixed_window'`, `'sliding_window'` or
+`'sliding_window_counter'`) on a view takes effect only when it
+matches the backend's; otherwise the backend's is used and a warning is logged
+once.
 
 ## Leaky Bucket Algorithm
 

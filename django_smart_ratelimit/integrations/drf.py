@@ -70,7 +70,7 @@ class SmartRateLimitThrottle(_ThrottleBase):
         rate: Optional rate override (format: "10/m", "100/hour"). If not set,
               uses THROTTLE_RATES[scope]. Supports callable for dynamic rates.
         algorithm: Rate limiting algorithm: 'sliding_window' (default), 'fixed_window',
-                  or 'token_bucket'.
+                  'token_bucket', 'gcra' or 'leaky_bucket'.
         cost: Weight of each request (default: 1). Can be overridden by
               get_cost(request, view) method.
         key_func: Optional callable that returns a cache key from (request, view).
@@ -319,10 +319,13 @@ class SmartRateLimitThrottle(_ThrottleBase):
             # TokenBucket/LeakyBucket logic the @rate_limit decorator uses rather
             # than to the backend's plain window counter. Window algorithms keep
             # the counter path (the backend's configured window type).
-            if self.algorithm == "token_bucket":
-                from ..algorithms import TokenBucketAlgorithm
+            if self.algorithm in ("token_bucket", "gcra"):
+                from ..algorithms import GCRAAlgorithm, TokenBucketAlgorithm
 
-                tb = TokenBucketAlgorithm(getattr(self, "algorithm_config", None))
+                bucket_class = (
+                    GCRAAlgorithm if self.algorithm == "gcra" else TokenBucketAlgorithm
+                )
+                tb = bucket_class(getattr(self, "algorithm_config", None))
                 try:
                     allowed, metadata = tb.is_allowed(
                         backend, key, limit, period, tokens_requested=cost

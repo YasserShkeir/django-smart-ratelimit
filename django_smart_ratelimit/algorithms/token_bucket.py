@@ -161,6 +161,39 @@ class TokenBucketAlgorithm(RateLimitAlgorithm):
                 "warning": "No tokens requested",
             }
 
+        return self._check(
+            backend, key, bucket_size, refill_rate, initial_tokens, tokens_requested
+        )
+
+    def refund(
+        self, backend: Any, key: str, limit: int, period: int, cost: int = 1
+    ) -> bool:
+        """
+        Give ``cost`` tokens back to the bucket.
+
+        A check for minus ``cost`` tokens: it always fits, and the next check
+        caps the bucket at its size.
+        """
+        bucket_size = self.bucket_size if self.bucket_size is not None else limit
+        refill_rate = (
+            self.refill_rate if self.refill_rate is not None else (limit / period)
+        )
+        if bucket_size <= 0 or cost <= 0:
+            return False
+        # A bucket that is gone was full: created anew, it is full again.
+        self._check(backend, key, bucket_size, refill_rate, bucket_size, -cost)
+        return True
+
+    def _check(
+        self,
+        backend: Any,
+        key: str,
+        bucket_size: int,
+        refill_rate: float,
+        initial_tokens: int,
+        tokens_requested: int,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Run the bucket natively where the backend can, else generically."""
         # Use backend-specific implementation if available. BaseBackend
         # declares it for every backend, raising NotImplementedError where a
         # backend has none; the generic check covers those that can store the
