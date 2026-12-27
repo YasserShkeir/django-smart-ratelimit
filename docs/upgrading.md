@@ -4,6 +4,14 @@ Upgrade notes between major versions of django-smart-ratelimit, plus minor
 releases that change how requests are counted. To move from
 `django-ratelimit`, see [Migration](migration.md).
 
+## v4.15 → v4.16.0
+
+No code changes are needed, and nothing is counted differently. One thing to
+check: if you set `RATELIMIT_RESPONSE_HANDLER`, the middleware and `@aratelimit`
+now use it too (they used to answer with plain text). In the middleware it runs
+before any view, and `request.user` is only set if `AuthenticationMiddleware`
+comes first.
+
 ## v4.14 → v4.15.0
 
 No code changes are needed for most projects, and keys are unchanged with
